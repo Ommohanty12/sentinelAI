@@ -1,0 +1,115 @@
+import base64
+import os
+from uuid import UUID
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from app.core.config import Settings, get_settings
+from app.core.exceptions import SentinelError
+
+
+class CryptoError(SentinelError):
+    def __init__(self, message: str = "Unable to process encrypted credential") -> None:
+        super().__init__(message, status_code=500, error_code="CRYPTO_ERROR")
+
+
+def _decode_base64url_key(encoded: str) -> bytes:
+    padded = encoded + "=" * (-len(encoded) % 4)
+    raw = base64.urlsafe_b64decode(padded.encode("ascii"))
+    if len(raw) != 32:
+        raise CryptoError("Invalid AES-256 key length")
+    return raw
+
+
+def _b64u_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64u_decode(data: str) -> bytes:
+    padded = data + "=" * (-len(data) % 4)
+    return base64.urlsafe_b64decode(padded.encode("ascii"))
+
+
+def mask_api_key(plaintext_key: str) -> str:
+    """Return a non-secret masked hint for UI and audit metadata."""
+    cleaned = plaintext_key.strip()
+    if len(cleaned) <= 8:
+        return "••••"
+    return f"{cleaned[:4]}••••{cleaned[-4:]}"
+
+
+class KeyringCryptoService:
+    """AES-256-GCM authenticated encryption with 96-bit nonces, AAD binding, and key rotation."""
+
+    VERSION = "v1"
+
+    def __init__(self, keys_by_id: dict[str, str], active_key_id: str) -> None:
+        if active_key_id not in keys_by_id:
+            raise CryptoError(f"Active key ID '{active_key_id}' not found in keyring")
+        self._keyring: dict[str, bytes] = {
+            kid: _decode_base64url_key(encoded) for kid, encoded in keys_by_id.items()
+        }
+        self._active_key_id = active_key_id
+
+    @classmethod
+    def from_settings(cls, settings: Settings | None = None) -> "KeyringCryptoService":
+        cfg = settings or get_settings()
+        return cls(cfg.GEMINI_ENCRYPTION_KEYS, cfg.GEMINI_ACTIVE_KEY_ID)
+
+    @property
+    def active_key_id(self) -> str:
+        return self._active_key_id
+
+    @staticmethod
+    def _build_aad(user_id: UUID, provider: str) -> bytes:
+        return f"{user_id}:{provider}".encode()
+
+    def encrypt_api_key(
+        self,
+        plaintext_key: str,
+        *,
+        user_id: UUID,
+        provider: str = "gemini",
+        key_id: str | None = None,
+    ) -> tuple[str, str]:
+        """Encrypt plaintext API key with a fresh 96-bit nonce and user_id:provider AAD."""
+        chosen_key_id = key_id or self._active_key_id
+        raw_key = self._keyring.get(chosen_key_id)
+        if raw_key is None:
+            raise CryptoError("Configured encryption key ID is unavailable")
+
+        nonce = os.urandom(12)  # 96-bit unique nonce
+        aad = self._build_aad(user_id, provider)
+        ciphertext = AESGCM(raw_key).encrypt(nonce, plaintext_key.encode("utf-8"), aad)
+        envelope = (
+            f"{self.VERSION}:{chosen_key_id}:{_b64u_encode(nonce)}:{_b64u_encode(ciphertext)}"
+        )
+        return envelope, chosen_key_id
+
+    def decrypt_api_key(
+        self,
+        envelope: str,
+        *,
+        user_id: UUID,
+        provider: str = "gemini",
+    ) -> str:
+        """Decrypt envelope verifying version, key_id, GCM tag, and user_id:provider AAD."""
+        parts = envelope.split(":")
+        if len(parts) != 4 or parts[0] != self.VERSION:
+            raise CryptoError("Malformed encrypted credential envelope")
+
+        _, key_id, nonce_b64, ct_b64 = parts
+        raw_key = self._keyring.get(key_id)
+        if raw_key is None:
+            raise CryptoError(f"Decryption key '{key_id}' is not present in keyring")
+
+        try:
+            nonce = _b64u_decode(nonce_b64)
+            ciphertext = _b64u_decode(ct_b64)
+            aad = self._build_aad(user_id, provider)
+            plaintext_bytes = AESGCM(raw_key).decrypt(nonce, ciphertext, aad)
+        except (InvalidTag, ValueError) as exc:
+            raise CryptoError("Credential integrity verification failed") from exc
+
+        return plaintext_bytes.decode("utf-8")

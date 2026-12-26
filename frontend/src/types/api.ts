@@ -1,0 +1,196 @@
+export type SeverityLevel = "Critical" | "High" | "Medium" | "Low" | "Info";
+
+export type ScanStatus = "queued" | "processing" | "completed" | "failed" | "partial";
+
+export type ScanType = "sandbox" | "github_pr";
+
+export type SupportedLanguage = "python" | "javascript" | "typescript" | "java" | "php";
+
+export interface ApiResponse<T> {
+  success: boolean;
+  message: string;
+  data: T | null;
+}
+
+export interface ApiError {
+  success: false;
+  message: string;
+  error_code: string;
+}
+
+export interface PaginationMeta {
+  page: number;
+  page_size: number;
+  total_items: number;
+  total_pages: number;
+}
+
+export interface UserProfile {
+  id: string;
+  email: string | null;
+  full_name: string | null;
+  avatar_url: string | null;
+  role: "user" | "admin";
+  onboarding_completed: boolean;
+  created_at: string;
+}
+
+export interface VerifyKeyResponse {
+  valid: boolean;
+  model: string;
+}
+
+export interface AIStatusResponse {
+  configured: boolean;
+  provider: "gemini";
+  key_status: "active" | "invalid" | "revoked" | "not_configured";
+  key_hint: string | null;
+  last_verified_at: string | null;
+  model: string;
+}
+
+export interface SecurityFinding {
+  id: string;
+  category: string;
+  severity: SeverityLevel;
+  title: string;
+  file_path: string;
+  line_start: number | null;
+  line_end: number | null;
+  description: string;
+  evidence: string;
+  recommendation: string;
+  confidence: number;
+  fingerprint: string;
+  created_at: string;
+}
+
+export interface ScanResult {
+  id: string;
+  repository_id: string | null;
+  repository_name: string | null;
+  scan_type: ScanType;
+  language: string | null;
+  pr_number: number | null;
+  head_sha: string | null;
+  scan_status: ScanStatus;
+  summary: string | null;
+  error_code: string | null;
+  error_message: string | null;
+  total_findings: number;
+  highest_severity: SeverityLevel | null;
+  processing_duration_ms: number | null;
+  review_posted: boolean;
+  review_url: string | null;
+  created_at: string;
+  completed_at: string | null;
+  findings: SecurityFinding[];
+}
+
+export interface GitHubInstallation {
+  id: string;
+  github_installation_id: number;
+  account_login: string;
+  account_type: string;
+  installation_status: string;
+  created_at: string;
+}
+
+export interface Repository {
+  id: string;
+  installation_id: string;
+  github_repo_id: number;
+  full_name: string;
+  default_branch: string | null;
+  visibility: string;
+  monitoring_enabled: boolean;
+  total_prs_scanned: number;
+  last_scanned_at: string | null;
+  created_at: string;
+}
+
+export interface OverviewKPIs {
+  total_prs_scanned: number;
+  total_pr_scan_runs: number;
+  total_sandbox_scans: number;
+  total_vulnerabilities: number;
+  critical_vulnerabilities: number;
+  repositories_connected: number;
+  total_repositories: number;
+  avg_scan_latency_ms: number | null;
+  gemini_configured: boolean;
+  github_connected: boolean;
+}
+
+export interface AnalyticsResponse {
+  severity_distribution: { severity: string; count: number }[];
+  weekly_activity: { week_start: string; pr_scans: number; sandbox_scans: number }[];
+  vulnerabilities_over_time: {
+    date: string;
+    critical: number;
+    high: number;
+    medium: number;
+    low: number;
+    info: number;
+  }[];
+  repository_comparison: {
+    repository_id: string;
+    repository_name: string;
+    total_scans: number;
+    total_findings: number;
+    critical_count: number;
+  }[];
+  category_distribution: { category: string; count: number }[];
+}
+
+export interface RecentActivityItem {
+  scan_id: string;
+  scan_type: ScanType;
+  repository_name: string | null;
+  language: string | null;
+  pr_number: number | null;
+  scan_status: ScanStatus;
+  total_findings: number;
+  highest_severity: SeverityLevel | null;
+  review_url: string | null;
+  created_at: string;
+}
+
+export interface AuditLogItem {
+  id: string;
+  event_type: string;
+  description: string;
+  metadata: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface AdminMetrics {
+  total_users: number;
+  active_users_30d: number;
+  total_completed_scans: number;
+  total_pr_scans: number;
+  total_sandbox_scans: number;
+  total_findings: number;
+  failed_scans: number;
+  avg_latency_ms: number | null;
+}
+
+export interface AdminWebhookEvent {
+  id: string;
+  delivery_id: string;
+  github_installation_id: number | null;
+  github_repo_id: number | null;
+  event_type: string;
+  action: string | null;
+  processing_status: string;
+  error_message: string | null;
+  received_at: string;
+  processed_at: string | null;
+}
+
+export interface AdminHealth {
+  status: string;
+  db_latency_ms: number;
+  pending_jobs: number;
+  stale_jobs: number;
+}

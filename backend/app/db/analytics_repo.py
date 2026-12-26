@@ -1,0 +1,91 @@
+from typing import Any
+from uuid import UUID
+
+from supabase import Client
+
+from app.db.base import extract_rows, raise_for_db_error
+
+
+class AnalyticsRepository:
+    """User-scoped data fetcher for dashboard KPIs, charts, and recent activity."""
+
+    def __init__(self, db: Client) -> None:
+        self._db = db
+
+    def fetch_user_scans(
+        self,
+        user_id: UUID,
+        *,
+        scan_type: str | None = None,
+        repository_id: UUID | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+    ) -> list[dict[str, Any]]:
+        try:
+            query = (
+                self._db.table("scan_results")
+                .select(
+                    "id, repository_id, scan_type, language, pr_number, head_sha, "
+                    "scan_status, total_findings, highest_severity, "
+                    "processing_duration_ms, review_url, created_at, repositories(full_name)"
+                )
+                .eq("user_id", str(user_id))
+            )
+            if scan_type and scan_type != "all":
+                query = query.eq("scan_type", scan_type)
+            if repository_id:
+                query = query.eq("repository_id", str(repository_id))
+            if date_from:
+                query = query.gte("created_at", date_from)
+            if date_to:
+                query = query.lte("created_at", date_to)
+            res = query.order("created_at", desc=True).limit(2000).execute()
+        except Exception as exc:
+            raise_for_db_error(exc, "analytics.fetch_user_scans")
+        rows = extract_rows(res)
+        for row in rows:
+            repo_rel = row.pop("repositories", None)
+            if isinstance(repo_rel, dict):
+                row["repository_name"] = repo_rel.get("full_name")
+        return rows
+
+    def fetch_user_findings_for_scans(
+        self,
+        user_id: UUID,
+        scan_ids: list[str],
+    ) -> list[dict[str, Any]]:
+        if not scan_ids:
+            return []
+        try:
+            res = (
+                self._db.table("security_findings")
+                .select("id, scan_id, category, severity, fingerprint, created_at")
+                .eq("user_id", str(user_id))
+                .in_("scan_id", scan_ids)
+                .execute()
+            )
+        except Exception as exc:
+            raise_for_db_error(exc, "analytics.fetch_user_findings_for_scans")
+        return extract_rows(res)
+
+    def fetch_user_config_and_repos(self, user_id: UUID) -> tuple[bool, list[dict[str, Any]]]:
+        uid = str(user_id)
+        try:
+            key_res = (
+                self._db.table("user_api_keys")
+                .select("id")
+                .eq("user_id", uid)
+                .eq("provider", "gemini")
+                .eq("key_status", "active")
+                .limit(1)
+                .execute()
+            )
+            repo_res = (
+                self._db.table("repositories")
+                .select("id, full_name, monitoring_enabled")
+                .eq("user_id", uid)
+                .execute()
+            )
+        except Exception as exc:
+            raise_for_db_error(exc, "analytics.fetch_user_config_and_repos")
+        return len(extract_rows(key_res)) > 0, extract_rows(repo_res)

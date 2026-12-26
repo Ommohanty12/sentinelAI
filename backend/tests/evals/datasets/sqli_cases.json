@@ -1,0 +1,18 @@
+[
+  {
+    "id": "sqli_python_fstring",
+    "language": "python",
+    "virtual_path": "sandbox.py",
+    "expect_findings": true,
+    "expected_category": "SQL Injection",
+    "code": "def get_user(username):\n    query = f\"SELECT * FROM users WHERE username='{username}'\"\n    return database.execute(query)\n"
+  },
+  {
+    "id": "sqli_js_template",
+    "language": "javascript",
+    "virtual_path": "sandbox.js",
+    "expect_findings": true,
+    "expected_category": "SQL Injection",
+    "code": "async function findUser(db, email) {\n  const sql = `SELECT id, email FROM users WHERE email = '${email}'`;\n  return db.query(sql);\n}\n"
+  }
+]

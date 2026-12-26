@@ -1,0 +1,9 @@
+[
+  {
+    "id": "clean_parameterized_python",
+    "language": "python",
+    "virtual_path": "sandbox.py",
+    "expect_findings": false,
+    "code": "def get_user(username):\n    cursor.execute(\n        \"SELECT * FROM users WHERE username = ?\",\n        (username,)\n    )\n    return cursor.fetchone()\n"
+  }
+]

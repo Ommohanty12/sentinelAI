@@ -10,6 +10,7 @@ import {
   ShieldCheck,
   Terminal,
 } from "lucide-react";
+import { GoogleAuthButton } from "@/components/auth/google-auth-button";
 
 const SUPPORTED_ECOSYSTEMS = [
   "Python",
@@ -119,6 +120,7 @@ export default function LandingPage() {
         </p>
 
         <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+          <GoogleAuthButton label="Continue with Google" />
           <Link
             href="/register"
             className="inline-flex items-center gap-1.5 rounded-full bg-white px-6 py-2.5 text-xs font-semibold text-[#0A0B0E] shadow-sm transition hover:bg-zinc-200"

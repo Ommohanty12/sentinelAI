@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { CheckCircle2, ChevronRight, Sparkles } from "lucide-react";
+import { OAuthButtons } from "@/components/auth/oauth-buttons";
 import { createClient } from "@/lib/supabase/client";
 
 export default function RegisterPage() {
@@ -120,6 +121,14 @@ export default function RegisterPage() {
               {!loading && <ChevronRight className="h-4 w-4" />}
             </button>
           </form>
+
+          <div className="flex items-center gap-3 text-[11px] font-medium text-muted-foreground">
+            <div className="h-px flex-1 bg-border" />
+            <span>OR CONTINUE WITH</span>
+            <div className="h-px flex-1 bg-border" />
+          </div>
+
+          <OAuthButtons onError={setError} />
 
           <p className="text-center text-xs text-muted-foreground">
             Already have an account?{" "}

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { CheckCircle2, ChevronRight, Sparkles } from "lucide-react";
+import { OAuthButtons } from "@/components/auth/oauth-buttons";
 import { createClient } from "@/lib/supabase/client";
 
 export default function LoginPage() {
@@ -33,20 +34,6 @@ export default function LoginPage() {
       setError("Unable to sign in right now. Please try again.");
     } finally {
       setLoading(false);
-    }
-  }
-
-  async function handleOAuth(provider: "google" | "github") {
-    setError(null);
-    const supabase = createClient();
-    const { error: oauthError } = await supabase.auth.signInWithOAuth({
-      provider,
-      options: {
-        redirectTo: `${window.location.origin}/auth/callback?next=/dashboard`,
-      },
-    });
-    if (oauthError) {
-      setError(oauthError.message);
     }
   }
 
@@ -123,22 +110,7 @@ export default function LoginPage() {
             <div className="h-px flex-1 bg-border" />
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <button
-              type="button"
-              onClick={() => handleOAuth("google")}
-              className="rounded-xl border border-border bg-card py-2.5 text-xs font-medium text-slate-200 transition hover:border-white/20 hover:bg-elevated"
-            >
-              Google
-            </button>
-            <button
-              type="button"
-              onClick={() => handleOAuth("github")}
-              className="rounded-xl border border-border bg-card py-2.5 text-xs font-medium text-slate-200 transition hover:border-white/20 hover:bg-elevated"
-            >
-              GitHub
-            </button>
-          </div>
+          <OAuthButtons onError={setError} />
 
           <p className="text-center text-xs text-muted-foreground">
             Don&apos;t have an account?{" "}

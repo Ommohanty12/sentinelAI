@@ -14,6 +14,7 @@ from app.core.exceptions import AIProviderError
 from app.db.api_keys_repo import ApiKeysRepository
 from app.schemas.ai_config import AIStatusResponse, VerifyKeyResponse
 from app.schemas.audit import AuditEventType
+from app.services.ai_models import build_gemini_model_candidates
 from app.services.audit_service import AuditService
 
 logger = logging.getLogger(__name__)
@@ -68,18 +69,37 @@ class AIKeyService:
         self._audit = audit
         self._settings = settings or get_settings()
 
-    def _call_gemini_minimal_check(self, plaintext_key: str) -> None:
+    def _call_gemini_minimal_check(self, plaintext_key: str) -> str | None:
         client = genai.Client(api_key=plaintext_key)
-        client.models.generate_content(
-            model=self._settings.GEMINI_MODEL,
-            contents="Reply with OK",
-            config=genai_types.GenerateContentConfig(max_output_tokens=8, temperature=0.0),
-        )
+        candidates = build_gemini_model_candidates(self._settings.GEMINI_MODEL)
+        last_404: Exception | None = None
+        for model_name in candidates:
+            try:
+                client.models.generate_content(
+                    model=model_name,
+                    contents="Reply with OK",
+                    config=genai_types.GenerateContentConfig(
+                        max_output_tokens=8,
+                        temperature=0.0,
+                    ),
+                )
+                return model_name
+            except genai_errors.APIError as exc:
+                if getattr(exc, "code", None) == 404:
+                    logger.warning(
+                        "Gemini model '%s' returned 404 during key verification; trying fallback",
+                        model_name,
+                    )
+                    last_404 = exc
+                    continue
+                raise
+        assert last_404 is not None
+        raise last_404
 
     async def verify_key(self, *, user_id: UUID, plaintext_key: str) -> VerifyKeyResponse:
         cleaned = plaintext_key.strip()
         try:
-            await asyncio.wait_for(
+            verified_model = await asyncio.wait_for(
                 asyncio.to_thread(self._call_gemini_minimal_check, cleaned),
                 timeout=15.0,
             )
@@ -94,11 +114,14 @@ class AIKeyService:
             )
             raise mapped from exc
 
-        return VerifyKeyResponse(valid=True, model=self._settings.GEMINI_MODEL)
+        return VerifyKeyResponse(
+            valid=True,
+            model=verified_model or self._settings.GEMINI_MODEL,
+        )
 
     async def configure_key(self, *, user_id: UUID, plaintext_key: str) -> AIStatusResponse:
         cleaned = plaintext_key.strip()
-        await self.verify_key(user_id=user_id, plaintext_key=cleaned)
+        verified = await self.verify_key(user_id=user_id, plaintext_key=cleaned)
 
         envelope, key_id = self._crypto.encrypt_api_key(
             cleaned,
@@ -117,7 +140,7 @@ class AIKeyService:
             user_id=user_id,
             event_type=AuditEventType.GEMINI_KEY_CONFIGURED,
             description="Gemini API key configured and verified",
-            metadata={"provider": "gemini", "key_hint": hint},
+            metadata={"provider": "gemini", "key_hint": hint, "model": verified.model},
         )
         return AIStatusResponse(
             configured=True,
@@ -125,7 +148,7 @@ class AIKeyService:
             key_status="active",
             key_hint=hint,
             last_verified_at=cast(datetime | None, row.get("last_verified_at")),
-            model=self._settings.GEMINI_MODEL,
+            model=verified.model,
         )
 
     def get_status(self, *, user_id: UUID) -> AIStatusResponse:

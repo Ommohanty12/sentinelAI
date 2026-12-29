@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from app.core.config import Settings, get_settings
 from app.core.exceptions import AIProviderError
 from app.schemas.scan import SecurityFinding, SecurityScanResponse
+from app.services.ai_models import build_gemini_model_candidates
 from app.services.line_grounding import (
     ground_github_diff_findings,
     ground_sandbox_findings,
@@ -94,11 +95,12 @@ class SecurityAnalysisService:
         user_prompt: str,
         temperature: float = 0.1,
         system_instruction: str = SECURITY_SYSTEM_INSTRUCTION,
+        model_name: str | None = None,
     ) -> str:
         # Ephemeral per-request client guarantees complete user key isolation
         client = genai.Client(api_key=plaintext_api_key)
         response = client.models.generate_content(
-            model=self._settings.GEMINI_MODEL,
+            model=model_name or self._settings.GEMINI_MODEL,
             contents=user_prompt,
             config=genai_types.GenerateContentConfig(
                 system_instruction=system_instruction,
@@ -123,26 +125,45 @@ class SecurityAnalysisService:
         user_prompt: str,
         system_instruction: str = SECURITY_SYSTEM_INSTRUCTION,
     ) -> SecurityScanResponse:
+        candidates = build_gemini_model_candidates(self._settings.GEMINI_MODEL)
         last_exc: Exception | None = None
-        for attempt, temp in enumerate((0.1, 0.0), start=1):
-            try:
-                raw_json = await asyncio.wait_for(
-                    asyncio.to_thread(
-                        self._invoke_gemini_sync,
-                        plaintext_api_key=plaintext_api_key,
-                        user_prompt=user_prompt,
-                        temperature=temp,
-                        system_instruction=system_instruction,
-                    ),
-                    timeout=45.0,
-                )
-                return SecurityScanResponse.model_validate_json(raw_json)
-            except (ValidationError, json.JSONDecodeError) as exc:
-                last_exc = exc
-                logger.warning("Gemini structured output invalid on attempt %d", attempt)
-                continue
-            except Exception as exc:
-                raise _map_analysis_error(exc) from exc
+
+        for model_idx, model_name in enumerate(candidates):
+            model_unavailable = False
+            for attempt, temp in enumerate((0.1, 0.0), start=1):
+                try:
+                    invoke_kwargs: dict[str, Any] = {
+                        "plaintext_api_key": plaintext_api_key,
+                        "user_prompt": user_prompt,
+                        "temperature": temp,
+                        "system_instruction": system_instruction,
+                    }
+                    if model_idx > 0:
+                        invoke_kwargs["model_name"] = model_name
+                    raw_json = await asyncio.wait_for(
+                        asyncio.to_thread(self._invoke_gemini_sync, **invoke_kwargs),
+                        timeout=45.0,
+                    )
+                    return SecurityScanResponse.model_validate_json(raw_json)
+                except (ValidationError, json.JSONDecodeError) as exc:
+                    last_exc = exc
+                    logger.warning("Gemini structured output invalid on attempt %d", attempt)
+                    continue
+                except genai_errors.APIError as exc:
+                    if getattr(exc, "code", None) == 404 and model_idx < len(candidates) - 1:
+                        logger.warning(
+                            "Gemini model '%s' returned 404 during analysis; trying fallback",
+                            model_name,
+                        )
+                        last_exc = exc
+                        model_unavailable = True
+                        break
+                    raise _map_analysis_error(exc) from exc
+                except Exception as exc:
+                    raise _map_analysis_error(exc) from exc
+
+            if not model_unavailable:
+                break
 
         assert last_exc is not None
         raise _map_analysis_error(last_exc) from last_exc

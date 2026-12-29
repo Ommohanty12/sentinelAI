@@ -1,0 +1,103 @@
+import uuid
+from types import SimpleNamespace
+from typing import Any
+
+from google.genai import errors as genai_errors
+
+from app.core.config import Settings
+from app.core.crypto import KeyringCryptoService
+from app.schemas.scan import SecurityScanResponse
+from app.services.ai_analyzer import SecurityAnalysisService
+from app.services.ai_key_service import AIKeyService
+from app.services.ai_models import build_gemini_model_candidates
+from app.services.audit_service import AuditService
+
+
+def _settings(model: str = "gemini-1.5-flash") -> Settings:
+    return Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        SUPABASE_URL="https://example.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY="service-key",
+        GEMINI_ENCRYPTION_KEYS={"k1": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="},
+        GEMINI_ACTIVE_KEY_ID="k1",
+        GEMINI_MODEL=model,
+    )
+
+
+def test_build_gemini_model_candidates_deduplicates_preserving_primary() -> None:
+    assert build_gemini_model_candidates("gemini-2.5-flash") == [
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.0-flash",
+    ]
+    assert build_gemini_model_candidates("gemini-1.5-flash") == [
+        "gemini-1.5-flash",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.0-flash",
+    ]
+
+
+async def test_verify_key_falls_back_on_404_model_unavailable(monkeypatch: Any) -> None:
+    called_models: list[str] = []
+
+    class _FakeModels:
+        def generate_content(self, *, model: str, **_kwargs: Any) -> Any:
+            called_models.append(model)
+            if model == "gemini-1.5-flash":
+                raise genai_errors.APIError(404, {"error": {"message": "Not found"}})
+            return SimpleNamespace(text="OK")
+
+    class _FakeClient:
+        def __init__(self, **_kwargs: Any) -> None:
+            self.models = _FakeModels()
+
+    class _FakeAuditRepo:
+        def append(self, **_kwargs: Any) -> None:
+            pass
+
+    class _FakeKeysRepo:
+        pass
+
+    monkeypatch.setattr("app.services.ai_key_service.genai.Client", _FakeClient)
+    service = AIKeyService(
+        repo=_FakeKeysRepo(),  # type: ignore[arg-type]
+        crypto=KeyringCryptoService({"k1": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}, "k1"),
+        audit=AuditService(_FakeAuditRepo()),  # type: ignore[arg-type]
+        settings=_settings("gemini-1.5-flash"),
+    )
+
+    res = await service.verify_key(user_id=uuid.uuid4(), plaintext_key="AIzaSyFakeTestKey1234567")
+    assert res.valid is True
+    assert res.model == "gemini-2.5-flash"
+    assert called_models == ["gemini-1.5-flash", "gemini-2.5-flash"]
+
+
+async def test_analyzer_falls_back_on_404_model_unavailable(monkeypatch: Any) -> None:
+    called_models: list[str] = []
+    analyzer = SecurityAnalysisService(settings=_settings("gemini-1.5-flash"))
+
+    def _fake_invoke(**kwargs: Any) -> str:
+        model = str(kwargs.get("model_name") or analyzer._settings.GEMINI_MODEL)
+        called_models.append(model)
+        if model == "gemini-1.5-flash":
+            raise genai_errors.APIError(404, {"error": {"message": "Model unavailable"}})
+        return SecurityScanResponse(
+            summary="No issues found.",
+            findings=[],
+            total_findings=0,
+        ).model_dump_json()
+
+    monkeypatch.setattr(analyzer, "_invoke_gemini_sync", _fake_invoke)
+    res, _ = await analyzer.analyze_github_pr(
+        plaintext_api_key="AIzaSyFakeTestKey1234567",
+        repo_full_name="alice/demo",
+        pr_number=1,
+        annotated_diff="[L1] +x = 1",
+        raw_diff_text="+x = 1",
+        valid_lines_by_file={"app.py": {1}},
+        diff_text_by_file={"app.py": "+x = 1"},
+        is_partial=False,
+    )
+    assert res.total_findings == 0
+    assert called_models == ["gemini-1.5-flash", "gemini-2.5-flash"]

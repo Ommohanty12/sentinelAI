@@ -1,3 +1,4 @@
+import logging
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -6,8 +7,10 @@ from postgrest.types import CountMethod
 from supabase import Client
 
 from app.core.exceptions import ResourceNotFoundError
-from app.db.base import extract_rows, raise_for_db_error
+from app.db.base import extract_rows, is_missing_column_error, raise_for_db_error
 from app.schemas.scan import SecurityFinding, SeverityLevel
+
+logger = logging.getLogger(__name__)
 
 _SEVERITY_RANK: dict[str, int] = {
     SeverityLevel.CRITICAL.value: 5,
@@ -110,7 +113,23 @@ class ScansRepository:
                 .execute()
             )
         except Exception as exc:
-            raise_for_db_error(exc, "scans.complete_scan")
+            if not is_missing_column_error(exc, "tokens_saved"):
+                raise_for_db_error(exc, "scans.complete_scan")
+            logger.warning(
+                "scan_results.tokens_saved column missing; "
+                "apply 0007_review_profiles_and_metrics.sql"
+            )
+            legacy_updates = {k: v for k, v in updates.items() if k != "tokens_saved"}
+            try:
+                res = (
+                    self._db.table("scan_results")
+                    .update(legacy_updates)
+                    .eq("id", str(scan_id))
+                    .eq("user_id", str(user_id))
+                    .execute()
+                )
+            except Exception as fallback_exc:
+                raise_for_db_error(fallback_exc, "scans.complete_scan")
         rows = extract_rows(res)
         return rows[0] if rows else updates
 

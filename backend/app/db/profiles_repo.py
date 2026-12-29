@@ -4,8 +4,8 @@ from uuid import UUID
 
 from supabase import Client
 
-from app.core.exceptions import ResourceNotFoundError
-from app.db.base import extract_rows, raise_for_db_error
+from app.core.exceptions import ResourceNotFoundError, SentinelError
+from app.db.base import extract_rows, is_missing_column_error, raise_for_db_error
 
 logger = logging.getLogger(__name__)
 
@@ -28,11 +28,27 @@ class ProfilesRepository:
                 .execute()
             )
         except Exception as exc:
-            raise_for_db_error(exc, "profiles.get_by_id")
+            if not is_missing_column_error(exc, "review_mode"):
+                raise_for_db_error(exc, "profiles.get_by_id")
+            logger.warning(
+                "profiles.review_mode column missing; apply 0007_review_profiles_and_metrics.sql"
+            )
+            try:
+                res = (
+                    self._db.table("profiles")
+                    .select("id, full_name, avatar_url, role, onboarding_completed, created_at")
+                    .eq("id", str(user_id))
+                    .limit(1)
+                    .execute()
+                )
+            except Exception as fallback_exc:
+                raise_for_db_error(fallback_exc, "profiles.get_by_id")
         rows = extract_rows(res)
         if not rows:
             raise ResourceNotFoundError("User profile not found")
-        return rows[0]
+        row = rows[0]
+        row.setdefault("review_mode", "balanced")
+        return row
 
     def update_profile(
         self,
@@ -59,11 +75,23 @@ class ProfilesRepository:
         try:
             res = self._db.table("profiles").update(updates).eq("id", str(user_id)).execute()
         except Exception as exc:
+            if is_missing_column_error(exc, "review_mode"):
+                logger.error(
+                    "Cannot persist review_mode: apply 0007_review_profiles_and_metrics.sql"
+                )
+                raise SentinelError(
+                    "Database migration 0007_review_profiles_and_metrics.sql must be applied "
+                    "before saving AI Review Profile.",
+                    status_code=503,
+                    error_code="MIGRATION_REQUIRED",
+                ) from exc
             raise_for_db_error(exc, "profiles.update_profile")
         rows = extract_rows(res)
         if not rows:
             raise ResourceNotFoundError("User profile not found")
-        return rows[0]
+        row = rows[0]
+        row.setdefault("review_mode", "balanced")
+        return row
 
     def export_user_data(self, user_id: UUID) -> dict[str, Any]:
         """Export user-owned data excluding encrypted credentials."""

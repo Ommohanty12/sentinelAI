@@ -23,6 +23,7 @@ import {
   YAxis,
 } from "recharts";
 import { StatusBadge } from "@/components/shared/status-badge";
+import { ApiClientError } from "@/lib/api/client";
 import { getDashboardAnalytics, getDashboardOverview, getRecentActivity } from "@/lib/api/dashboard";
 import { getMyProfile, updateMyProfile } from "@/lib/api/users";
 import type { AnalyticsResponse, OverviewKPIs, RecentActivityItem, ReviewMode } from "@/types/api";
@@ -80,10 +81,12 @@ export default function DashboardOverviewPage() {
   const [savingMode, setSavingMode] = useState(false);
   const [modeSaved, setModeSaved] = useState(false);
   const [modeError, setModeError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let active = true;
+    setLoadError(null);
     Promise.all([
       getDashboardOverview("github_pr"),
       getDashboardAnalytics({ scanType: "github_pr" }),
@@ -99,8 +102,13 @@ export default function DashboardOverviewPage() {
           setReviewMode(profile.review_mode);
         }
       })
-      .catch(() => {
-        // Empty states handle initial or missing data gracefully
+      .catch((err: unknown) => {
+        if (!active) return;
+        setLoadError(
+          err instanceof ApiClientError
+            ? err.message
+            : "Unable to load dashboard observability metrics.",
+        );
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -121,9 +129,13 @@ export default function DashboardOverviewPage() {
       setReviewMode(updated.review_mode);
       setModeSaved(true);
       setTimeout(() => setModeSaved(false), 2500);
-    } catch {
+    } catch (err: unknown) {
       setReviewMode(previous);
-      setModeError("Could not update AI review profile. Please try again.");
+      setModeError(
+        err instanceof ApiClientError
+          ? err.message
+          : "Could not update AI review profile. Please try again.",
+      );
     } finally {
       setSavingMode(false);
     }
@@ -189,6 +201,11 @@ export default function DashboardOverviewPage() {
       </div>
 
       {/* 3 Clean Summary Cards */}
+      {loadError && (
+        <div className="rounded-xl border border-red-500/25 bg-red-500/10 px-4 py-3 text-xs font-medium text-red-300">
+          {loadError}
+        </div>
+      )}
       <section className="grid gap-4 md:grid-cols-3">
         {summaryCards.map((kpi) => {
           const Icon = kpi.icon;

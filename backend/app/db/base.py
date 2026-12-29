@@ -9,6 +9,21 @@ from app.core.logging import redact_secrets
 logger = logging.getLogger(__name__)
 
 
+def is_missing_column_error(exc: Exception, column_name: str | None = None) -> bool:
+    """Return True when PostgREST/Postgres reports a missing column on an unmigrated DB."""
+    if not isinstance(exc, PostgrestAPIError):
+        return False
+    code = str(getattr(exc, "code", "") or "")
+    msg = f"{getattr(exc, 'message', '')} {getattr(exc, 'details', '')} {exc}".lower()
+    if (
+        code not in {"42703", "PGRST204"}
+        and "does not exist" not in msg
+        and "schema cache" not in msg
+    ):
+        return False
+    return column_name is None or column_name.lower() in msg
+
+
 def raise_for_db_error(exc: Exception, context: str) -> None:
     """Convert raw PostgREST/Supabase exceptions into sanitized DatabaseError."""
     if isinstance(exc, PostgrestAPIError):

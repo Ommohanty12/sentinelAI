@@ -101,3 +101,56 @@ async def test_analyzer_falls_back_on_404_model_unavailable(monkeypatch: Any) ->
     )
     assert res.total_findings == 0
     assert called_models == ["gemini-1.5-flash", "gemini-2.5-flash"]
+
+
+async def test_verify_key_discovers_models_when_all_static_candidates_404(
+    monkeypatch: Any,
+) -> None:
+    called_models: list[str] = []
+
+    class _FakeModels:
+        def list(self) -> list[Any]:
+            return [
+                SimpleNamespace(
+                    name="models/text-embedding-004",
+                    supported_actions=["embedContent"],
+                ),
+                SimpleNamespace(
+                    name="models/gemini-2.5-pro",
+                    supported_actions=["generateContent"],
+                ),
+                SimpleNamespace(
+                    name="models/gemini-3-flash-preview",
+                    supported_actions=["generateContent"],
+                ),
+            ]
+
+        def generate_content(self, *, model: str, **_kwargs: Any) -> Any:
+            called_models.append(model)
+            if model != "gemini-3-flash-preview":
+                raise genai_errors.APIError(404, {"error": {"message": "Not found"}})
+            return SimpleNamespace(text="OK")
+
+    class _FakeClient:
+        def __init__(self, **_kwargs: Any) -> None:
+            self.models = _FakeModels()
+
+    class _FakeAuditRepo:
+        def append(self, **_kwargs: Any) -> None:
+            pass
+
+    class _FakeKeysRepo:
+        pass
+
+    monkeypatch.setattr("app.services.ai_key_service.genai.Client", _FakeClient)
+    service = AIKeyService(
+        repo=_FakeKeysRepo(),  # type: ignore[arg-type]
+        crypto=KeyringCryptoService({"k1": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}, "k1"),
+        audit=AuditService(_FakeAuditRepo()),  # type: ignore[arg-type]
+        settings=_settings("gemini-2.5-flash"),
+    )
+
+    res = await service.verify_key(user_id=uuid.uuid4(), plaintext_key="AIzaSyFakeTestKey1234567")
+    assert res.valid is True
+    assert res.model == "gemini-3-flash-preview"
+    assert called_models[-1] == "gemini-3-flash-preview"

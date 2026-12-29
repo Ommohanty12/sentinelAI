@@ -12,7 +12,10 @@ from pydantic import ValidationError
 from app.core.config import Settings, get_settings
 from app.core.exceptions import AIProviderError
 from app.schemas.scan import SecurityFinding, SecurityScanResponse
-from app.services.ai_models import build_gemini_model_candidates
+from app.services.ai_models import (
+    build_gemini_model_candidates,
+    discover_supported_gemini_models,
+)
 from app.services.line_grounding import (
     ground_github_diff_findings,
     ground_sandbox_findings,
@@ -126,9 +129,15 @@ class SecurityAnalysisService:
         system_instruction: str = SECURITY_SYSTEM_INSTRUCTION,
     ) -> SecurityScanResponse:
         candidates = build_gemini_model_candidates(self._settings.GEMINI_MODEL)
+        tried: set[str] = set()
+        discovered_checked = False
         last_exc: Exception | None = None
 
-        for model_idx, model_name in enumerate(candidates):
+        queue = list(candidates)
+        idx = 0
+        while idx < len(queue):
+            model_name = queue[idx]
+            tried.add(model_name)
             model_unavailable = False
             for attempt, temp in enumerate((0.1, 0.0), start=1):
                 try:
@@ -138,7 +147,7 @@ class SecurityAnalysisService:
                         "temperature": temp,
                         "system_instruction": system_instruction,
                     }
-                    if model_idx > 0:
+                    if idx > 0:
                         invoke_kwargs["model_name"] = model_name
                     raw_json = await asyncio.wait_for(
                         asyncio.to_thread(self._invoke_gemini_sync, **invoke_kwargs),
@@ -150,13 +159,21 @@ class SecurityAnalysisService:
                     logger.warning("Gemini structured output invalid on attempt %d", attempt)
                     continue
                 except genai_errors.APIError as exc:
-                    if getattr(exc, "code", None) == 404 and model_idx < len(candidates) - 1:
+                    if getattr(exc, "code", None) == 404:
                         logger.warning(
                             "Gemini model '%s' returned 404 during analysis; trying fallback",
                             model_name,
                         )
                         last_exc = exc
                         model_unavailable = True
+                        if idx == len(queue) - 1 and not discovered_checked:
+                            discovered_checked = True
+                            discovered = await asyncio.to_thread(
+                                discover_supported_gemini_models,
+                                genai.Client(api_key=plaintext_api_key),
+                                exclude=tried,
+                            )
+                            queue.extend(discovered)
                         break
                     raise _map_analysis_error(exc) from exc
                 except Exception as exc:
@@ -164,6 +181,7 @@ class SecurityAnalysisService:
 
             if not model_unavailable:
                 break
+            idx += 1
 
         assert last_exc is not None
         raise _map_analysis_error(last_exc) from last_exc

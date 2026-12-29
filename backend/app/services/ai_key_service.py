@@ -11,10 +11,14 @@ from google.genai import types as genai_types
 from app.core.config import Settings, get_settings
 from app.core.crypto import KeyringCryptoService, mask_api_key
 from app.core.exceptions import AIProviderError
+from app.core.logging import redact_secrets
 from app.db.api_keys_repo import ApiKeysRepository
 from app.schemas.ai_config import AIStatusResponse, VerifyKeyResponse
 from app.schemas.audit import AuditEventType
-from app.services.ai_models import build_gemini_model_candidates
+from app.services.ai_models import (
+    build_gemini_model_candidates,
+    discover_supported_gemini_models,
+)
 from app.services.audit_service import AuditService
 
 logger = logging.getLogger(__name__)
@@ -73,26 +77,41 @@ class AIKeyService:
         client = genai.Client(api_key=plaintext_key)
         candidates = build_gemini_model_candidates(self._settings.GEMINI_MODEL)
         last_404: Exception | None = None
-        for model_name in candidates:
-            try:
-                client.models.generate_content(
-                    model=model_name,
-                    contents="Reply with OK",
-                    config=genai_types.GenerateContentConfig(
-                        max_output_tokens=8,
-                        temperature=0.0,
-                    ),
-                )
-                return model_name
-            except genai_errors.APIError as exc:
-                if getattr(exc, "code", None) == 404:
-                    logger.warning(
-                        "Gemini model '%s' returned 404 during key verification; trying fallback",
-                        model_name,
+
+        def _try_models(models_to_try: list[str]) -> str | None:
+            nonlocal last_404
+            for model_name in models_to_try:
+                try:
+                    client.models.generate_content(
+                        model=model_name,
+                        contents="Reply with OK",
+                        config=genai_types.GenerateContentConfig(
+                            max_output_tokens=8,
+                            temperature=0.0,
+                        ),
                     )
-                    last_404 = exc
-                    continue
-                raise
+                    return model_name
+                except genai_errors.APIError as exc:
+                    if getattr(exc, "code", None) == 404:
+                        logger.warning(
+                            "Gemini model '%s' returned 404 during key verification; trying next",
+                            model_name,
+                        )
+                        last_404 = exc
+                        continue
+                    raise
+            return None
+
+        matched = _try_models(candidates)
+        if matched is not None:
+            return matched
+
+        discovered = discover_supported_gemini_models(client, exclude=set(candidates))
+        if discovered:
+            matched = _try_models(discovered)
+            if matched is not None:
+                return matched
+
         assert last_404 is not None
         raise last_404
 
@@ -105,7 +124,12 @@ class AIKeyService:
             )
         except Exception as exc:
             mapped = _map_gemini_error(exc)
-            logger.info("Gemini key verification failed: error_code=%s", mapped.error_code)
+            logger.info(
+                "Gemini key verification failed: error_code=%s status=%s detail=%s",
+                mapped.error_code,
+                getattr(exc, "code", None),
+                redact_secrets(str(exc))[:300],
+            )
             self._audit.log(
                 user_id=user_id,
                 event_type=AuditEventType.GEMINI_KEY_VERIFICATION_FAILED,

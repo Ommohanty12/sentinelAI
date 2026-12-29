@@ -88,6 +88,7 @@ class SecurityScanResponse(BaseModel):
     findings: list[SecurityFinding] = Field(default_factory=list)
     total_findings: int = Field(..., ge=0)
     scan_status: Literal["completed", "partial"] = "completed"
+    tokens_saved: int = Field(default=0, ge=0)
 
     @model_validator(mode="after")
     def reconcile_counts(self) -> "SecurityScanResponse":
@@ -121,6 +122,7 @@ class ScanResultOut(BaseModel):
     total_findings: int
     highest_severity: SeverityLevel | None = None
     processing_duration_ms: int | None = None
+    tokens_saved: int = 0
     review_posted: bool = False
     review_url: str | None = None
     created_at: datetime

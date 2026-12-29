@@ -17,6 +17,7 @@ from app.db.api_keys_repo import ApiKeysRepository
 from app.db.audit_repo import AuditRepository
 from app.db.client import get_supabase_client
 from app.db.github_repo import GitHubRepositoryStore
+from app.db.profiles_repo import ProfilesRepository
 from app.db.scan_jobs_repo import ScanJobsRepository
 from app.db.scans_repo import ScansRepository
 from app.db.webhook_events_repo import WebhookEventsRepository
@@ -69,6 +70,7 @@ class DurableScanWorker:
         scans_repo = ScansRepository(db)
         keys_repo = ApiKeysRepository(db)
         github_repo = GitHubRepositoryStore(db)
+        profiles_repo = ProfilesRepository(db)
         webhook_repo = WebhookEventsRepository(db)
         audit = AuditService(AuditRepository(db))
         crypto = KeyringCryptoService.from_settings()
@@ -130,6 +132,14 @@ class DurableScanWorker:
                 pr_number=pr_number,
             )
             bundle = process_pr_files(pr_files)
+            logger.info(
+                "PR #%d diff filtered: original=%d filtered=%d tokens_saved=%d skipped=%d",
+                pr_number,
+                bundle.original_length,
+                bundle.filtered_length,
+                bundle.tokens_saved,
+                len(bundle.skipped_files),
+            )
             if not bundle.included_files:
                 scans_repo.complete_scan(
                     scan_id,
@@ -138,31 +148,56 @@ class DurableScanWorker:
                     summary="No analyzable source code changes in this pull request.",
                     findings_with_fp=[],
                     processing_duration_ms=int((time.monotonic() - started) * 1000),
+                    tokens_saved=bundle.tokens_saved,
                 )
                 jobs_repo.complete_job(job_id)
                 if webhook_event_id:
                     webhook_repo.mark_status(webhook_event_id, status="completed")
+                audit.log(
+                    user_id=user_id,
+                    event_type=AuditEventType.PR_SCAN_COMPLETED,
+                    description=f"Completed PR #{pr_number} scan (no analyzable source changes)",
+                    metadata={
+                        "scan_id": str(scan_id),
+                        "total_findings": 0,
+                        "tokens_saved": bundle.tokens_saved,
+                        "original_length": bundle.original_length,
+                        "filtered_length": bundle.filtered_length,
+                    },
+                )
                 return
 
             key_row = keys_repo.get_by_user(user_id, provider="gemini")
             if key_row is None or key_row.get("key_status") != "active":
                 raise AIKeyNotConfiguredError()
 
+            try:
+                profile = profiles_repo.get_by_id(user_id)
+                review_mode = str(profile.get("review_mode") or "balanced")
+            except Exception:
+                review_mode = "balanced"
+
             plaintext_key = crypto.decrypt_api_key(
                 str(key_row["encrypted_api_key"]),
                 user_id=user_id,
                 provider="gemini",
             )
-            response, findings_with_fp = await analyzer.analyze_github_pr(
-                plaintext_api_key=plaintext_key,
-                repo_full_name=repo_full_name,
-                pr_number=pr_number,
-                annotated_diff=bundle.annotated_diff,
-                raw_diff_text=bundle.raw_diff_text,
-                valid_lines_by_file=bundle.valid_lines_by_file,
-                diff_text_by_file=bundle.diff_text_by_file,
-                is_partial=bundle.is_partial,
-            )
+            try:
+                response, findings_with_fp = await analyzer.analyze_github_pr(
+                    plaintext_api_key=plaintext_key,
+                    repo_full_name=repo_full_name,
+                    pr_number=pr_number,
+                    annotated_diff=bundle.annotated_diff,
+                    raw_diff_text=bundle.raw_diff_text,
+                    valid_lines_by_file=bundle.valid_lines_by_file,
+                    diff_text_by_file=bundle.diff_text_by_file,
+                    is_partial=bundle.is_partial,
+                    tokens_saved=bundle.tokens_saved,
+                    review_mode=review_mode,
+                )
+            finally:
+                # Keep decrypted user API key strictly ephemeral in memory
+                del plaintext_key
 
             # Re-verify PR head SHA and review marker immediately prior to posting
             latest_sha = await gh_client.get_pull_request_head_sha(
@@ -207,6 +242,7 @@ class DurableScanWorker:
                 summary=response.summary,
                 findings_with_fp=findings_with_fp,
                 processing_duration_ms=duration_ms,
+                tokens_saved=response.tokens_saved,
                 review_posted=review_posted,
                 review_url=review_url,
             )
@@ -217,7 +253,13 @@ class DurableScanWorker:
                 user_id=user_id,
                 event_type=AuditEventType.PR_SCAN_COMPLETED,
                 description=f"Completed PR #{pr_number} scan ({len(findings_with_fp)} finding(s))",
-                metadata={"scan_id": str(scan_id), "total_findings": len(findings_with_fp)},
+                metadata={
+                    "scan_id": str(scan_id),
+                    "total_findings": len(findings_with_fp),
+                    "tokens_saved": response.tokens_saved,
+                    "original_length": bundle.original_length,
+                    "filtered_length": bundle.filtered_length,
+                },
             )
 
         except (AIKeyNotConfiguredError, AIProviderError, GitHubIntegrationError) as exc:

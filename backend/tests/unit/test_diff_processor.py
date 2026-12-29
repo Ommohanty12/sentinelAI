@@ -32,3 +32,55 @@ def test_diff_processor_filters_removed_lockfiles_and_marks_truncation() -> None
     assert "package-lock.json" not in bundle.included_files
     assert "app/auth.py" in bundle.included_files
     assert bundle.is_partial is True
+
+
+async def test_process_pr_files_and_analyzer_track_tokens_saved(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from app.schemas.scan import SecurityScanResponse
+    from app.services.ai_analyzer import SecurityAnalysisService
+
+    noisy_patch = "@@ -1 +1 @@\n+" + ("lock_entry\n" * 20)
+    code_patch = "@@ -1 +1 @@\n+const ok = true;"
+    files = [
+        {"filename": "yarn.lock", "status": "modified", "patch": noisy_patch},
+        {"filename": "assets/icon.svg", "status": "added", "patch": "@@ -1 +1 @@\n+<svg/>"},
+        {
+            "filename": "dist/app.min.js",
+            "status": "modified",
+            "patch": "@@ -1 +1 @@\n+!function(){}",
+        },
+        {"filename": "src/handler.ts", "status": "modified", "patch": code_patch},
+    ]
+
+    bundle = process_pr_files(files)
+    assert bundle.included_files == ["src/handler.ts"]
+    assert set(bundle.skipped_files) == {"yarn.lock", "assets/icon.svg", "dist/app.min.js"}
+    assert bundle.original_length > bundle.filtered_length
+    assert bundle.tokens_saved == (bundle.original_length - bundle.filtered_length + 2) // 4
+    assert bundle.tokens_saved > 0
+    assert "yarn.lock" not in bundle.annotated_diff
+
+    captured_prompts: list[str] = []
+    analyzer = SecurityAnalysisService()
+
+    def _fake_gemini(**kwargs: object) -> str:
+        captured_prompts.append(str(kwargs["user_prompt"]))
+        return SecurityScanResponse(
+            summary="Clean change.", findings=[], total_findings=0
+        ).model_dump_json()
+
+    monkeypatch.setattr(analyzer, "_invoke_gemini_sync", _fake_gemini)
+    review, _fps = await analyzer.analyze_github_pr(
+        plaintext_api_key="test-key",
+        repo_full_name="alice/demo-app",
+        pr_number=12,
+        annotated_diff=bundle.annotated_diff,
+        raw_diff_text=bundle.raw_diff_text,
+        valid_lines_by_file=bundle.valid_lines_by_file,
+        diff_text_by_file=bundle.diff_text_by_file,
+        is_partial=bundle.is_partial,
+        tokens_saved=bundle.tokens_saved,
+    )
+    assert len(captured_prompts) == 1
+    assert "yarn.lock" not in captured_prompts[0]
+    assert "src/handler.ts" in captured_prompts[0]
+    assert review.tokens_saved == bundle.tokens_saved

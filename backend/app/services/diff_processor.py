@@ -3,41 +3,9 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
 
+from app.services.diff_filter import estimate_tokens_saved, filter_pr_file_entries
+
 _HUNK_HEADER_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
-
-_IGNORED_FILENAMES = {
-    "package-lock.json",
-    "yarn.lock",
-    "pnpm-lock.yaml",
-    "poetry.lock",
-    "uv.lock",
-    "composer.lock",
-    "gemfile.lock",
-    "cargo.lock",
-}
-
-_IGNORED_EXTENSIONS = {
-    ".lock",
-    ".png",
-    ".jpg",
-    ".jpeg",
-    ".gif",
-    ".svg",
-    ".ico",
-    ".webp",
-    ".pdf",
-    ".zip",
-    ".tar",
-    ".gz",
-    ".woff",
-    ".woff2",
-    ".ttf",
-    ".map",
-    ".min.js",
-    ".min.css",
-}
-
-_IGNORED_PATH_PARTS = {"node_modules", "dist", "build", ".next", "vendor", "__pycache__"}
 
 _HIGH_PRIORITY_EXTENSIONS = {
     ".py",
@@ -64,29 +32,9 @@ class ProcessedDiffBundle:
     included_files: list[str]
     skipped_files: list[str]
     is_partial: bool
-
-
-def _is_supported_file(file_entry: dict[str, Any]) -> bool:
-    status = str(file_entry.get("status", ""))
-    if status == "removed":
-        return False
-    patch = file_entry.get("patch")
-    if not isinstance(patch, str) or not patch.strip():
-        return False
-
-    filename = str(file_entry.get("filename", "")).strip()
-    if not filename:
-        return False
-
-    posix = PurePosixPath(filename)
-    if posix.name.lower() in _IGNORED_FILENAMES:
-        return False
-    if any(part in _IGNORED_PATH_PARTS for part in posix.parts):
-        return False
-    lowered = filename.lower()
-    if any(lowered.endswith(ext) for ext in _IGNORED_EXTENSIONS):
-        return False
-    return True
+    original_length: int = 0
+    filtered_length: int = 0
+    tokens_saved: int = 0
 
 
 def _priority_key(file_entry: dict[str, Any]) -> tuple[int, str]:
@@ -133,22 +81,8 @@ def process_pr_files(
     *,
     max_chars: int = 60_000,
 ) -> ProcessedDiffBundle:
-    """Filter, prioritize, map hunk line numbers, and enforce diff size limits."""
-    supported: list[dict[str, Any]] = []
-    skipped_files: list[str] = []
-    is_partial = False
-
-    for entry in files:
-        filename = str(entry.get("filename", ""))
-        if _is_supported_file(entry):
-            supported.append(entry)
-        else:
-            if str(entry.get("status", "")) != "removed" and entry.get("patch") is None:
-                # Missing patch on modified/added file (binary or oversized GitHub diff)
-                is_partial = True
-            if filename:
-                skipped_files.append(filename)
-
+    """Filter, prioritize, map hunk line numbers, enforce size limits, and track token savings."""
+    supported, skipped_files, is_partial, original_length = filter_pr_file_entries(files)
     supported.sort(key=_priority_key)
 
     annotated_sections: list[str] = []
@@ -186,12 +120,19 @@ def process_pr_files(
         included_files.append(filename)
         current_chars += len(section)
 
+    raw_diff_text = "\n".join(raw_sections)
+    filtered_length = len(raw_diff_text)
+    tokens_saved = estimate_tokens_saved(original_length, filtered_length)
+
     return ProcessedDiffBundle(
         annotated_diff="\n".join(annotated_sections),
-        raw_diff_text="\n".join(raw_sections),
+        raw_diff_text=raw_diff_text,
         valid_lines_by_file=valid_lines_by_file,
         diff_text_by_file=diff_text_by_file,
         included_files=included_files,
         skipped_files=skipped_files,
         is_partial=is_partial,
+        original_length=original_length,
+        filtered_length=filtered_length,
+        tokens_saved=tokens_saved,
     )

@@ -6,6 +6,8 @@ from typing import Literal
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.encryption import EncryptionConfigError, parse_encryption_secret
+
 
 class Settings(BaseSettings):
     """Application settings validated at startup."""
@@ -31,9 +33,10 @@ class Settings(BaseSettings):
     ALLOWED_JWT_ALGORITHMS: list[str] = Field(default_factory=lambda: ["ES256"])
     SUPABASE_JWT_SECRET: SecretStr | None = None
 
-    # AES-256-GCM keyring for BYOK Gemini API keys
-    GEMINI_ENCRYPTION_KEYS: dict[str, str]
-    GEMINI_ACTIVE_KEY_ID: str = Field(..., min_length=1)
+    # AES-256-GCM encryption for BYOK Gemini API keys
+    ENCRYPTION_SECRET: SecretStr | None = None
+    GEMINI_ENCRYPTION_KEYS: dict[str, str] = Field(default_factory=dict)
+    GEMINI_ACTIVE_KEY_ID: str = Field(default="k1", min_length=1)
     GEMINI_MODEL: str = "gemini-2.5-flash"
 
     # GitHub App & OAuth (populated before Phase 5)
@@ -72,21 +75,36 @@ class Settings(BaseSettings):
                 raise ValueError(f"Unsupported or insecure JWT algorithm: {alg}")
         return normalized
 
+    @field_validator("ENCRYPTION_SECRET")
+    @classmethod
+    def validate_encryption_secret(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None:
+            return None
+        try:
+            parse_encryption_secret(value.get_secret_value())
+        except EncryptionConfigError as exc:
+            raise ValueError(exc.message) from exc
+        return value
+
     @field_validator("GEMINI_ENCRYPTION_KEYS", mode="before")
     @classmethod
     def parse_encryption_keys(cls, value: object) -> dict[str, str]:
+        if value is None:
+            return {}
         if isinstance(value, str):
             raw = value.strip()
             if not raw:
-                raise ValueError("GEMINI_ENCRYPTION_KEYS must not be empty")
+                return {}
             parsed = json.loads(raw)
         elif isinstance(value, dict):
+            if not value:
+                return {}
             parsed = value
         else:
             raise ValueError("GEMINI_ENCRYPTION_KEYS must be a JSON object or dict")
 
-        if not isinstance(parsed, dict) or not parsed:
-            raise ValueError("GEMINI_ENCRYPTION_KEYS must define at least one key")
+        if not isinstance(parsed, dict):
+            raise ValueError("GEMINI_ENCRYPTION_KEYS must be a JSON object or dict")
 
         validated: dict[str, str] = {}
         for key_id, encoded_key in parsed.items():
@@ -109,7 +127,15 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_cross_fields(self) -> "Settings":
-        if self.GEMINI_ACTIVE_KEY_ID not in self.GEMINI_ENCRYPTION_KEYS:
+        if self.ENCRYPTION_SECRET is None and not self.GEMINI_ENCRYPTION_KEYS:
+            raise ValueError(
+                "ENCRYPTION_SECRET (64-char hex string) or "
+                "GEMINI_ENCRYPTION_KEYS must be configured"
+            )
+        if (
+            self.GEMINI_ENCRYPTION_KEYS
+            and self.GEMINI_ACTIVE_KEY_ID not in self.GEMINI_ENCRYPTION_KEYS
+        ):
             raise ValueError(
                 f"GEMINI_ACTIVE_KEY_ID '{self.GEMINI_ACTIVE_KEY_ID}' "
                 "must exist in GEMINI_ENCRYPTION_KEYS"
@@ -120,6 +146,16 @@ class Settings(BaseSettings):
         ):
             raise ValueError("SUPABASE_JWT_SECRET is required when HS256 is enabled")
         return self
+
+    @property
+    def resolved_encryption_keys(self) -> dict[str, str]:
+        """Return configured keyring, deriving the active key from ENCRYPTION_SECRET when used."""
+        keys = dict(self.GEMINI_ENCRYPTION_KEYS)
+        if self.ENCRYPTION_SECRET is not None:
+            raw_bytes = parse_encryption_secret(self.ENCRYPTION_SECRET.get_secret_value())
+            encoded = base64.urlsafe_b64encode(raw_bytes).rstrip(b"=").decode("ascii")
+            keys.setdefault(self.GEMINI_ACTIVE_KEY_ID, encoded)
+        return keys
 
     @property
     def cors_origins(self) -> list[str]:

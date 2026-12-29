@@ -107,6 +107,11 @@ class DashboardService:
             if isinstance(s.get("processing_duration_ms"), int)
         ]
         avg_latency = round(sum(latencies) / len(latencies), 1) if latencies else None
+        total_tokens_saved = sum(
+            max(0, int(s["tokens_saved"]))
+            for s in target_scans
+            if isinstance(s.get("tokens_saved"), int)
+        )
         monitored_repos = sum(1 for r in repos if r.get("monitoring_enabled"))
 
         return OverviewKPIs(
@@ -118,6 +123,7 @@ class DashboardService:
             repositories_connected=monitored_repos,
             total_repositories=len(repos),
             avg_scan_latency_ms=avg_latency,
+            total_tokens_saved=total_tokens_saved,
             gemini_configured=gemini_ok,
             github_connected=len(repos) > 0,
         )
@@ -234,6 +240,12 @@ class DashboardService:
                 pr_number=s.get("pr_number"),
                 scan_status=str(s["scan_status"]),
                 total_findings=int(s.get("total_findings") or 0),
+                tokens_saved=max(0, int(s.get("tokens_saved") or 0)),
+                processing_duration_ms=(
+                    int(s["processing_duration_ms"])
+                    if isinstance(s.get("processing_duration_ms"), int)
+                    else None
+                ),
                 highest_severity=s.get("highest_severity"),
                 review_url=s.get("review_url"),
                 created_at=s["created_at"],

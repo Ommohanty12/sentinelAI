@@ -30,6 +30,38 @@ SEVERITY POLICY:
 - Info: Security observation without a confirmed vulnerability.
 """
 
+REVIEW_MODE_INSTRUCTIONS: dict[str, str] = {
+    "balanced": (
+        "ACTIVE REVIEW PROFILE — Balanced (Default):\n"
+        "Focus on high-confidence security vulnerabilities, correctness bugs, and critical edge "
+        "cases in the changed lines without noisy nitpicking."
+    ),
+    "strict_security": (
+        "ACTIVE REVIEW PROFILE — Strict Security Audit:\n"
+        "Perform an adversarial security audit prioritizing OWASP Top 10 risks, injection flaws, "
+        "broken authentication/authorization/IDOR, SSRF, insecure deserialization, cryptographic "
+        "weaknesses, and secret exposure. Scrutinize every trust boundary and untrusted input."
+    ),
+    "performance": (
+        "ACTIVE REVIEW PROFILE — Performance & Big-O Check:\n"
+        "Prioritize algorithmic time/space complexity (O(n^2) or exponential loops), N+1 "
+        "database/API queries, blocking I/O on async/hot paths, unbounded memory allocations, "
+        "missing pagination, and redundant recomputation alongside security risks."
+    ),
+    "clean_code": (
+        "ACTIVE REVIEW PROFILE — Clean Code & Best Practices:\n"
+        "Prioritize modularity, error handling, resource cleanup, race conditions, duplicated or "
+        "dead logic, unsafe type assumptions, and maintainability improvements backed by concrete "
+        "evidence in the diff, alongside any security vulnerabilities."
+    ),
+}
+
+
+def build_system_instruction(review_mode: str = "balanced") -> str:
+    """Append tailored review-profile instructions to the base security system prompt."""
+    profile_clause = REVIEW_MODE_INSTRUCTIONS.get(review_mode, REVIEW_MODE_INSTRUCTIONS["balanced"])
+    return f"{SECURITY_SYSTEM_INSTRUCTION}\n{profile_clause}\n"
+
 
 def escape_untrusted_delimiters(text: str) -> str:
     """Prevent untrusted code from closing the <untrusted_code> framing tag."""

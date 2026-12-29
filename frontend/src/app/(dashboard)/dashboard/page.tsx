@@ -3,12 +3,13 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import {
-  Activity,
+  Check,
   ExternalLink,
-  FolderGit2,
   GitPullRequest,
+  Loader2,
   ShieldAlert,
-  Timer,
+  Sparkles,
+  Zap,
 } from "lucide-react";
 import {
   Bar,
@@ -21,10 +22,10 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { SeverityBadge } from "@/components/shared/severity-badge";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { getDashboardAnalytics, getDashboardOverview, getRecentActivity } from "@/lib/api/dashboard";
-import type { AnalyticsResponse, OverviewKPIs, RecentActivityItem } from "@/types/api";
+import { getMyProfile, updateMyProfile } from "@/lib/api/users";
+import type { AnalyticsResponse, OverviewKPIs, RecentActivityItem, ReviewMode } from "@/types/api";
 
 const SEVERITY_COLORS: Record<string, string> = {
   Critical: "#EF4444",
@@ -42,10 +43,43 @@ const TOOLTIP_STYLE = {
   fontSize: "12px",
 };
 
+const REVIEW_MODES: { value: ReviewMode; label: string; description: string }[] = [
+  {
+    value: "balanced",
+    label: "Balanced (Default)",
+    description: "High-confidence security flaws and critical correctness bugs.",
+  },
+  {
+    value: "strict_security",
+    label: "Strict Security Audit",
+    description: "Adversarial OWASP Top 10, auth/IDOR, and trust-boundary audit.",
+  },
+  {
+    value: "performance",
+    label: "Performance & Big-O Check",
+    description: "Algorithmic complexity, N+1 queries, and blocking I/O checks.",
+  },
+  {
+    value: "clean_code",
+    label: "Clean Code & Best Practices",
+    description: "Modularity, error handling, race conditions, and maintainability.",
+  },
+];
+
+function formatLatency(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined) return "—";
+  if (ms >= 1000) return `${(ms / 1000).toFixed(2)} s`;
+  return `${Math.round(ms)} ms`;
+}
+
 export default function DashboardOverviewPage() {
   const [overview, setOverview] = useState<OverviewKPIs | null>(null);
   const [analytics, setAnalytics] = useState<AnalyticsResponse | null>(null);
   const [activity, setActivity] = useState<RecentActivityItem[]>([]);
+  const [reviewMode, setReviewMode] = useState<ReviewMode>("balanced");
+  const [savingMode, setSavingMode] = useState(false);
+  const [modeSaved, setModeSaved] = useState(false);
+  const [modeError, setModeError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -54,12 +88,16 @@ export default function DashboardOverviewPage() {
       getDashboardOverview("github_pr"),
       getDashboardAnalytics({ scanType: "github_pr" }),
       getRecentActivity(8),
+      getMyProfile(),
     ])
-      .then(([ov, an, act]) => {
+      .then(([ov, an, act, profile]) => {
         if (!active) return;
         setOverview(ov);
         setAnalytics(an);
         setActivity(act);
+        if (profile.review_mode) {
+          setReviewMode(profile.review_mode);
+        }
       })
       .catch(() => {
         // Empty states handle initial or missing data gracefully
@@ -72,42 +110,51 @@ export default function DashboardOverviewPage() {
     };
   }, []);
 
-  const kpis = [
+  async function handleReviewModeChange(nextMode: ReviewMode) {
+    const previous = reviewMode;
+    setReviewMode(nextMode);
+    setModeError(null);
+    setModeSaved(false);
+    setSavingMode(true);
+    try {
+      const updated = await updateMyProfile({ review_mode: nextMode });
+      setReviewMode(updated.review_mode);
+      setModeSaved(true);
+      setTimeout(() => setModeSaved(false), 2500);
+    } catch {
+      setReviewMode(previous);
+      setModeError("Could not update AI review profile. Please try again.");
+    } finally {
+      setSavingMode(false);
+    }
+  }
+
+  const summaryCards = [
     {
-      label: "Total PRs Scanned",
+      label: "Total PRs Reviewed",
       value: overview?.total_prs_scanned ?? 0,
       sub: `${overview?.total_pr_scan_runs ?? 0} total PR scan runs`,
       icon: GitPullRequest,
     },
     {
-      label: "Total Vulnerabilities",
+      label: "Total Issues Caught",
       value: overview?.total_vulnerabilities ?? 0,
-      sub: "Deduplicated PR findings",
+      sub: `${overview?.critical_vulnerabilities ?? 0} critical findings`,
       icon: ShieldAlert,
     },
     {
-      label: "Critical Vulnerabilities",
-      value: overview?.critical_vulnerabilities ?? 0,
-      sub: "Immediate attention",
-      icon: Activity,
-    },
-    {
-      label: "Repositories Connected",
-      value: overview?.repositories_connected ?? 0,
-      sub: `${overview?.total_repositories ?? 0} total linked`,
-      icon: FolderGit2,
-    },
-    {
-      label: "Average Scan Latency",
-      value:
+      label: "Estimated Tokens Saved",
+      value: (overview?.total_tokens_saved ?? 0).toLocaleString(),
+      sub:
         overview?.avg_scan_latency_ms !== null && overview?.avg_scan_latency_ms !== undefined
-          ? `${Math.round(overview.avg_scan_latency_ms)} ms`
-          : "—",
-      sub: "Completed scans only",
-      icon: Timer,
+          ? `Avg review latency ${formatLatency(overview.avg_scan_latency_ms)}`
+          : "Via noisy-diff filtering",
+      icon: Zap,
     },
   ];
 
+  const activeProfile =
+    REVIEW_MODES.find((mode) => mode.value === reviewMode) ?? REVIEW_MODES[0];
   const nonZeroSeverity = (analytics?.severity_distribution ?? []).filter((d) => d.count > 0);
 
   return (
@@ -116,7 +163,7 @@ export default function DashboardOverviewPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-white">Security Overview</h1>
           <p className="mt-1 text-xs text-muted-foreground">
-            Real-time snapshot of your connected GitHub pull requests.
+            Real-time observability metrics and AI review profile for your GitHub pull requests.
           </p>
         </div>
         {overview && (!overview.gemini_configured || !overview.github_connected) && (
@@ -141,8 +188,9 @@ export default function DashboardOverviewPage() {
         )}
       </div>
 
-      <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
-        {kpis.map((kpi) => {
+      {/* 3 Clean Summary Cards */}
+      <section className="grid gap-4 md:grid-cols-3">
+        {summaryCards.map((kpi) => {
           const Icon = kpi.icon;
           return (
             <div
@@ -162,6 +210,129 @@ export default function DashboardOverviewPage() {
             </div>
           );
         })}
+      </section>
+
+      {/* AI Review Profile (reviewMode) Selector */}
+      <section className="rounded-2xl border border-border bg-card p-5 shadow-card">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-slate-200">
+              <Sparkles className="h-4 w-4" />
+            </span>
+            <div>
+              <h2 className="text-sm font-semibold text-white">AI Review Profile</h2>
+              <p className="mt-0.5 text-xs text-muted-foreground">{activeProfile.description}</p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3">
+            {savingMode && (
+              <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                Saving…
+              </span>
+            )}
+            {modeSaved && !savingMode && (
+              <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-400">
+                <Check className="h-3.5 w-3.5" />
+                Saved
+              </span>
+            )}
+            <select
+              aria-label="AI Review Profile"
+              value={reviewMode}
+              disabled={savingMode}
+              onChange={(e) => void handleReviewModeChange(e.target.value as ReviewMode)}
+              className="rounded-xl border border-border bg-surface px-3.5 py-2 text-xs font-medium text-white outline-none transition focus:border-white/30 disabled:opacity-50"
+            >
+              {REVIEW_MODES.map((mode) => (
+                <option key={mode.value} value={mode.value} className="bg-[#14171D] text-white">
+                  {mode.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        {modeError && <p className="mt-2 text-xs font-medium text-red-400">{modeError}</p>}
+      </section>
+
+      {/* Recent PR Reviews Table */}
+      <section className="rounded-2xl border border-border bg-card p-5 shadow-card">
+        <div className="mb-4 flex items-center justify-between">
+          <h2 className="text-sm font-semibold text-white">Recent PR Reviews</h2>
+          <Link href="/scans" className="text-xs font-medium text-slate-300 hover:text-white">
+            View all scans →
+          </Link>
+        </div>
+        {activity.length === 0 ? (
+          <p className="py-8 text-center text-xs text-muted-foreground">
+            No pull request reviews yet. Connect a GitHub repository and open a pull request to
+            begin.
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-border text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                <tr>
+                  <th className="py-2.5 pr-4">Repository</th>
+                  <th className="py-2.5 pr-4">Pull Request</th>
+                  <th className="py-2.5 pr-4">Issues Caught</th>
+                  <th className="py-2.5 pr-4">Tokens Saved</th>
+                  <th className="py-2.5 pr-4">Latency</th>
+                  <th className="py-2.5 pr-4">Status</th>
+                  <th className="py-2.5 pr-4">Date</th>
+                  <th className="py-2.5">Review</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/70">
+                {activity.map((item) => (
+                  <tr key={item.scan_id} className="transition hover:bg-white/[0.02]">
+                    <td className="py-3 pr-4 font-medium text-white">
+                      {item.repository_name ?? "GitHub Repository"}
+                    </td>
+                    <td className="py-3 pr-4 font-mono text-muted-foreground">
+                      {item.pr_number ? `PR #${item.pr_number}` : "—"}
+                    </td>
+                    <td className="py-3 pr-4 font-medium text-slate-200">{item.total_findings}</td>
+                    <td className="py-3 pr-4 font-mono text-slate-300">
+                      {item.tokens_saved.toLocaleString()}
+                    </td>
+                    <td className="py-3 pr-4 font-mono text-muted-foreground">
+                      {formatLatency(item.processing_duration_ms)}
+                    </td>
+                    <td className="py-3 pr-4">
+                      <StatusBadge status={item.scan_status} />
+                    </td>
+                    <td className="py-3 pr-4 text-muted-foreground">
+                      {new Date(item.created_at).toLocaleDateString()}
+                    </td>
+                    <td className="py-3">
+                      <div className="flex items-center gap-3">
+                        <Link
+                          href={`/scans/${item.scan_id}`}
+                          className="font-medium text-white hover:underline"
+                        >
+                          Details
+                        </Link>
+                        {item.review_url && (
+                          <a
+                            href={item.review_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 text-muted-foreground transition hover:text-white"
+                          >
+                            <span>GitHub</span>
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
 
       <section className="grid gap-6 lg:grid-cols-2">
@@ -219,75 +390,6 @@ export default function DashboardOverviewPage() {
             )}
           </div>
         </div>
-      </section>
-
-      <section className="rounded-2xl border border-border bg-card p-5 shadow-card">
-        <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-white">Recent PR Activity</h2>
-          <Link href="/scans" className="text-xs font-medium text-slate-300 hover:text-white">
-            View all scans →
-          </Link>
-        </div>
-        {activity.length === 0 ? (
-          <p className="py-8 text-center text-xs text-muted-foreground">
-            No pull request scans yet. Connect a GitHub repository and open a pull request to begin.
-          </p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-border text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-                <tr>
-                  <th className="py-2.5 pr-4">Repository</th>
-                  <th className="py-2.5 pr-4">Pull Request</th>
-                  <th className="py-2.5 pr-4">Findings</th>
-                  <th className="py-2.5 pr-4">Highest Severity</th>
-                  <th className="py-2.5 pr-4">Status</th>
-                  <th className="py-2.5">Review</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border/70">
-                {activity.map((item) => (
-                  <tr key={item.scan_id} className="transition hover:bg-white/[0.02]">
-                    <td className="py-3 pr-4 font-medium text-white">
-                      {item.repository_name ?? "GitHub Repository"}
-                    </td>
-                    <td className="py-3 pr-4 font-mono text-muted-foreground">
-                      {item.pr_number ? `PR #${item.pr_number}` : "—"}
-                    </td>
-                    <td className="py-3 pr-4 font-medium text-slate-200">{item.total_findings}</td>
-                    <td className="py-3 pr-4">
-                      <SeverityBadge severity={item.highest_severity} />
-                    </td>
-                    <td className="py-3 pr-4">
-                      <StatusBadge status={item.scan_status} />
-                    </td>
-                    <td className="py-3">
-                      <div className="flex items-center gap-3">
-                        <Link
-                          href={`/scans/${item.scan_id}`}
-                          className="font-medium text-white hover:underline"
-                        >
-                          Details
-                        </Link>
-                        {item.review_url && (
-                          <a
-                            href={item.review_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 text-muted-foreground transition hover:text-white"
-                          >
-                            <span>GitHub</span>
-                            <ExternalLink className="h-3 w-3" />
-                          </a>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
       </section>
     </div>
   );

@@ -20,7 +20,9 @@ class ProfilesRepository:
         try:
             res = (
                 self._db.table("profiles")
-                .select("id, full_name, avatar_url, role, onboarding_completed, created_at")
+                .select(
+                    "id, full_name, avatar_url, role, onboarding_completed, review_mode, created_at"
+                )
                 .eq("id", str(user_id))
                 .limit(1)
                 .execute()
@@ -39,6 +41,7 @@ class ProfilesRepository:
         full_name: str | None = None,
         avatar_url: str | None = None,
         onboarding_completed: bool | None = None,
+        review_mode: str | None = None,
     ) -> dict[str, Any]:
         updates: dict[str, Any] = {}
         if full_name is not None:
@@ -47,6 +50,8 @@ class ProfilesRepository:
             updates["avatar_url"] = avatar_url
         if onboarding_completed is not None:
             updates["onboarding_completed"] = onboarding_completed
+        if review_mode is not None:
+            updates["review_mode"] = review_mode
 
         if not updates:
             return self.get_by_id(user_id)

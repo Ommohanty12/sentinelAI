@@ -27,7 +27,8 @@ class AnalyticsRepository:
                 .select(
                     "id, repository_id, scan_type, language, pr_number, head_sha, "
                     "scan_status, total_findings, highest_severity, "
-                    "processing_duration_ms, review_url, created_at, repositories(full_name)"
+                    "processing_duration_ms, tokens_saved, review_url, created_at, "
+                    "repositories(full_name)"
                 )
                 .eq("user_id", str(user_id))
             )

@@ -6,6 +6,13 @@ from typing import Any
 import pytest
 
 from app.core.crypto import CryptoError, KeyringCryptoService, mask_api_key
+from app.core.encryption import (
+    EncryptionConfigError,
+    EncryptionError,
+    decrypt_secret,
+    encrypt_secret,
+    parse_encryption_secret,
+)
 from app.workers.rotate_keys import rotate_api_keys_batch
 
 
@@ -94,3 +101,44 @@ def test_key_rotation_reencrypts_cleanly() -> None:
 def test_mask_api_key() -> None:
     assert mask_api_key("AIzaSyD1234567890abcd") == "AIza••••abcd"
     assert mask_api_key("short") == "••••"
+
+
+def test_encryption_secret_round_trip_random_iv_and_auth_tag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hex_secret = os.urandom(32).hex()
+    monkeypatch.setenv("ENCRYPTION_SECRET", hex_secret)
+
+    plaintext = "AIzaSyD1234567890SecretGeminiKey"
+    p1 = encrypt_secret(plaintext, aad=b"user-1:gemini")
+    p2 = encrypt_secret(plaintext, aad=b"user-1:gemini")
+
+    assert p1 != p2  # Random 96-bit IV guarantees distinct payloads
+    assert p1.startswith("gcm:v1:")
+    assert decrypt_secret(p1, aad=b"user-1:gemini") == plaintext
+    assert decrypt_secret(p2, aad=b"user-1:gemini") == plaintext
+
+    # Tampered auth tag must fail verification
+    parts = p1.split(":")
+    tampered_tag = ("00" if parts[3][:2] != "00" else "ff") + parts[3][2:]
+    tampered = ":".join([parts[0], parts[1], parts[2], tampered_tag, parts[4]])
+    with pytest.raises(EncryptionError):
+        decrypt_secret(tampered, aad=b"user-1:gemini")
+
+    # Wrong AAD must fail verification
+    with pytest.raises(EncryptionError):
+        decrypt_secret(p1, aad=b"user-2:gemini")
+
+
+def test_encryption_secret_missing_or_invalid_raises_clear_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("ENCRYPTION_SECRET", raising=False)
+    with pytest.raises(EncryptionConfigError, match="missing"):
+        parse_encryption_secret()
+
+    with pytest.raises(EncryptionConfigError, match="64-character hex string"):
+        parse_encryption_secret("deadbeef")
+
+    with pytest.raises(EncryptionConfigError, match="valid hexadecimal"):
+        parse_encryption_secret("z" * 64)

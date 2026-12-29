@@ -25,6 +25,7 @@ def test_settings_fail_fast_on_missing_required_vars(
 ) -> None:
     monkeypatch.delenv("SUPABASE_URL", raising=False)
     monkeypatch.delenv("GEMINI_ENCRYPTION_KEYS", raising=False)
+    monkeypatch.delenv("ENCRYPTION_SECRET", raising=False)
     with pytest.raises(ValidationError):
         Settings(_env_file=None)  # type: ignore[call-arg]
 
@@ -49,6 +50,24 @@ def test_settings_reject_invalid_encryption_key_length() -> None:
             SUPABASE_SERVICE_ROLE_KEY="service-key",
             GEMINI_ENCRYPTION_KEYS={"k1": "c2hvcnQ="},
             GEMINI_ACTIVE_KEY_ID="k1",
+        )
+
+
+def test_settings_accept_valid_encryption_secret_and_reject_invalid_hex() -> None:
+    valid = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        SUPABASE_URL="https://example.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY="service-key",
+        ENCRYPTION_SECRET="0123456789abcdef" * 4,  # type: ignore[arg-type]
+    )
+    assert "k1" in valid.resolved_encryption_keys
+
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,  # type: ignore[call-arg]
+            SUPABASE_URL="https://example.supabase.co",
+            SUPABASE_SERVICE_ROLE_KEY="service-key",
+            ENCRYPTION_SECRET="not-valid-hex",  # type: ignore[arg-type]
         )
 
 

@@ -48,6 +48,7 @@ def test_dashboard_separates_sandbox_from_pr_metrics_and_deduplicates(monkeypatc
             "head_sha": "sha2",
             "scan_status": "completed",
             "processing_duration_ms": 2000,
+            "tokens_saved": 150,
             "created_at": "2026-12-22T10:00:00+00:00",
         },
         {
@@ -59,6 +60,7 @@ def test_dashboard_separates_sandbox_from_pr_metrics_and_deduplicates(monkeypatc
             "head_sha": "sha1",
             "scan_status": "completed",
             "processing_duration_ms": 4000,
+            "tokens_saved": 250,
             "created_at": "2026-12-21T10:00:00+00:00",
         },
         {
@@ -127,3 +129,4 @@ def test_dashboard_separates_sandbox_from_pr_metrics_and_deduplicates(monkeypatc
     assert data["critical_vulnerabilities"] == 1
     # Failed scan (99999ms) excluded; avg of 2000ms and 4000ms = 3000.0ms
     assert data["avg_scan_latency_ms"] == 3000.0
+    assert data["total_tokens_saved"] == 400

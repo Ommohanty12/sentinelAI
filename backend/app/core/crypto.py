@@ -6,6 +6,14 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from app.core.config import Settings, get_settings
+from app.core.encryption import (
+    PAYLOAD_PREFIX as GCM_HEX_PREFIX,
+)
+from app.core.encryption import (
+    EncryptionConfigError,
+    EncryptionError,
+    decrypt_secret,
+)
 from app.core.exceptions import SentinelError
 
 
@@ -44,18 +52,31 @@ class KeyringCryptoService:
 
     VERSION = "v1"
 
-    def __init__(self, keys_by_id: dict[str, str], active_key_id: str) -> None:
+    def __init__(
+        self,
+        keys_by_id: dict[str, str],
+        active_key_id: str,
+        *,
+        encryption_secret_hex: str | None = None,
+    ) -> None:
         if active_key_id not in keys_by_id:
             raise CryptoError(f"Active key ID '{active_key_id}' not found in keyring")
         self._keyring: dict[str, bytes] = {
             kid: _decode_base64url_key(encoded) for kid, encoded in keys_by_id.items()
         }
         self._active_key_id = active_key_id
+        self._encryption_secret_hex = encryption_secret_hex
 
     @classmethod
     def from_settings(cls, settings: Settings | None = None) -> "KeyringCryptoService":
         cfg = settings or get_settings()
-        return cls(cfg.GEMINI_ENCRYPTION_KEYS, cfg.GEMINI_ACTIVE_KEY_ID)
+        keys = cfg.resolved_encryption_keys
+        if not keys:
+            raise CryptoError("ENCRYPTION_SECRET or GEMINI_ENCRYPTION_KEYS is not configured")
+        secret_hex = (
+            cfg.ENCRYPTION_SECRET.get_secret_value() if cfg.ENCRYPTION_SECRET is not None else None
+        )
+        return cls(keys, cfg.GEMINI_ACTIVE_KEY_ID, encryption_secret_hex=secret_hex)
 
     @property
     def active_key_id(self) -> str:
@@ -95,6 +116,14 @@ class KeyringCryptoService:
         provider: str = "gemini",
     ) -> str:
         """Decrypt envelope verifying version, key_id, GCM tag, and user_id:provider AAD."""
+        if envelope.startswith(f"{GCM_HEX_PREFIX}:"):
+            aad = self._build_aad(user_id, provider)
+            secret_hex = self._encryption_secret_hex or self._keyring[self._active_key_id].hex()
+            try:
+                return decrypt_secret(envelope, secret_hex=secret_hex, aad=aad)
+            except (EncryptionConfigError, EncryptionError) as exc:
+                raise CryptoError(exc.message) from exc
+
         parts = envelope.split(":")
         if len(parts) != 4 or parts[0] != self.VERSION:
             raise CryptoError("Malformed encrypted credential envelope")

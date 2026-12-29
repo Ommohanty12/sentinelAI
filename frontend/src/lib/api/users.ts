@@ -1,5 +1,5 @@
 import { apiRequest } from "@/lib/api/client";
-import type { UserProfile } from "@/types/api";
+import type { ReviewMode, UserProfile } from "@/types/api";
 
 export async function getMyProfile(): Promise<UserProfile> {
   const res = await apiRequest<UserProfile>("/api/v1/users/me");
@@ -11,6 +11,7 @@ export async function updateMyProfile(payload: {
   full_name?: string;
   avatar_url?: string;
   onboarding_completed?: boolean;
+  review_mode?: ReviewMode;
 }): Promise<UserProfile> {
   const res = await apiRequest<UserProfile>("/api/v1/users/me", {
     method: "PATCH",

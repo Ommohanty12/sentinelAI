@@ -6,6 +6,8 @@ export type ScanType = "sandbox" | "github_pr";
 
 export type SupportedLanguage = "python" | "javascript" | "typescript" | "java" | "php";
 
+export type ReviewMode = "balanced" | "strict_security" | "performance" | "clean_code";
+
 export interface ApiResponse<T> {
   success: boolean;
   message: string;
@@ -32,6 +34,7 @@ export interface UserProfile {
   avatar_url: string | null;
   role: "user" | "admin";
   onboarding_completed: boolean;
+  review_mode: ReviewMode;
   created_at: string;
 }
 
@@ -80,6 +83,7 @@ export interface ScanResult {
   total_findings: number;
   highest_severity: SeverityLevel | null;
   processing_duration_ms: number | null;
+  tokens_saved: number;
   review_posted: boolean;
   review_url: string | null;
   created_at: string;
@@ -118,6 +122,7 @@ export interface OverviewKPIs {
   repositories_connected: number;
   total_repositories: number;
   avg_scan_latency_ms: number | null;
+  total_tokens_saved: number;
   gemini_configured: boolean;
   github_connected: boolean;
 }
@@ -151,6 +156,8 @@ export interface RecentActivityItem {
   pr_number: number | null;
   scan_status: ScanStatus;
   total_findings: number;
+  tokens_saved: number;
+  processing_duration_ms: number | null;
   highest_severity: SeverityLevel | null;
   review_url: string | null;
   created_at: string;

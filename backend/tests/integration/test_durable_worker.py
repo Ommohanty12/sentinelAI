@@ -67,10 +67,18 @@ async def test_worker_aborts_comment_when_head_sha_is_stale(monkeypatch) -> None
         def __init__(self, _db: Any) -> None:
             pass
 
+    class _FakeProfilesRepo:
+        def __init__(self, _db: Any) -> None:
+            pass
+
+        def get_by_id(self, _uid: uuid.UUID) -> dict[str, Any]:
+            return {"review_mode": "strict_security"}
+
     monkeypatch.setattr("app.workers.scan_worker.get_supabase_client", lambda: object())
     monkeypatch.setattr("app.workers.scan_worker.ScanJobsRepository", _FakeJobsRepo)
     monkeypatch.setattr("app.workers.scan_worker.ScansRepository", _FakeScansRepo)
     monkeypatch.setattr("app.workers.scan_worker.GitHubRepositoryStore", _FakeGitHubRepo)
+    monkeypatch.setattr("app.workers.scan_worker.ProfilesRepository", _FakeProfilesRepo)
     monkeypatch.setattr("app.workers.scan_worker.WebhookEventsRepository", _FakeWebhookRepo)
     monkeypatch.setattr("app.workers.scan_worker.AuditRepository", _FakeAuditRepo)
     monkeypatch.setattr("app.workers.scan_worker.ApiKeysRepository", _FakeKeysRepo)
@@ -122,6 +130,7 @@ async def test_worker_aborts_comment_when_head_sha_is_stale(monkeypatch) -> None
 async def test_worker_posts_comment_only_review_on_fresh_sha(monkeypatch) -> None:  # type: ignore[no-untyped-def]
     posted_reviews: list[dict[str, Any]] = []
     completed_scans: list[dict[str, Any]] = []
+    audit_events: list[dict[str, Any]] = []
     user_id = uuid.uuid4()
     crypto = KeyringCryptoService({"k1": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}, "k1")
     enc_key, _ = crypto.encrypt_api_key("AIzaSyFakeKey1234567890", user_id=user_id)
@@ -161,8 +170,8 @@ async def test_worker_posts_comment_only_review_on_fresh_sha(monkeypatch) -> Non
         def __init__(self, _db: Any) -> None:
             pass
 
-        def append(self, **_kwargs: Any) -> None:
-            pass
+        def append(self, **kwargs: Any) -> None:
+            audit_events.append(kwargs)
 
     class _FakeKeysRepo:
         def __init__(self, _db: Any) -> None:
@@ -171,10 +180,18 @@ async def test_worker_posts_comment_only_review_on_fresh_sha(monkeypatch) -> Non
         def get_by_user(self, _uid: uuid.UUID, *, provider: str = "gemini") -> dict[str, Any]:
             return {"encrypted_api_key": enc_key, "key_status": "active"}
 
+    class _FakeProfilesRepo:
+        def __init__(self, _db: Any) -> None:
+            pass
+
+        def get_by_id(self, _uid: uuid.UUID) -> dict[str, Any]:
+            return {"review_mode": "strict_security"}
+
     monkeypatch.setattr("app.workers.scan_worker.get_supabase_client", lambda: object())
     monkeypatch.setattr("app.workers.scan_worker.ScanJobsRepository", _FakeJobsRepo)
     monkeypatch.setattr("app.workers.scan_worker.ScansRepository", _FakeScansRepo)
     monkeypatch.setattr("app.workers.scan_worker.GitHubRepositoryStore", _FakeGitHubRepo)
+    monkeypatch.setattr("app.workers.scan_worker.ProfilesRepository", _FakeProfilesRepo)
     monkeypatch.setattr("app.workers.scan_worker.WebhookEventsRepository", _FakeWebhookRepo)
     monkeypatch.setattr("app.workers.scan_worker.AuditRepository", _FakeAuditRepo)
     monkeypatch.setattr("app.workers.scan_worker.ApiKeysRepository", _FakeKeysRepo)
@@ -189,16 +206,31 @@ async def test_worker_posts_comment_only_review_on_fresh_sha(monkeypatch) -> Non
         return "fresh_sha_777"
 
     async def _fake_files(_self: Any, **_kwargs: Any) -> list[dict[str, Any]]:
-        return [{"filename": "app.py", "status": "modified", "patch": "@@ -1 +1 @@\n+x = 1"}]
+        return [
+            {
+                "filename": "package-lock.json",
+                "status": "modified",
+                "patch": "@@ -1 +1 @@\n+" + ("x" * 80),
+            },
+            {"filename": "app.py", "status": "modified", "patch": "@@ -1 +1 @@\n+x = 1"},
+        ]
 
     async def _no_existing(_self: Any, **_kwargs: Any) -> bool:
         return False
 
+    captured_ai_kwargs: list[dict[str, Any]] = []
+
     async def _fake_ai(
-        _self: Any, **_kwargs: Any
+        _self: Any, **kwargs: Any
     ) -> tuple[SecurityScanResponse, list[dict[str, Any]]]:
+        captured_ai_kwargs.append(kwargs)
         return (
-            SecurityScanResponse(summary="Clean PR.", findings=[], total_findings=0),
+            SecurityScanResponse(
+                summary="Clean PR.",
+                findings=[],
+                total_findings=0,
+                tokens_saved=int(kwargs.get("tokens_saved", 0)),
+            ),
             [],
         )
 
@@ -240,5 +272,10 @@ async def test_worker_posts_comment_only_review_on_fresh_sha(monkeypatch) -> Non
     assert len(posted_reviews) == 1
     assert completed_scans[0]["review_posted"] is True
     assert completed_scans[0]["scan_status"] == "completed"
+    assert completed_scans[0]["tokens_saved"] > 0
+    assert captured_ai_kwargs[0]["review_mode"] == "strict_security"
+    completed_audit = [e for e in audit_events if e.get("event_type") == "pr_scan_completed"]
+    assert len(completed_audit) == 1
+    assert completed_audit[0]["metadata"]["tokens_saved"] > 0
     # Verify timestamp usage stays timezone-aware
     assert datetime.now(UTC) > datetime.now(UTC) - timedelta(seconds=1)

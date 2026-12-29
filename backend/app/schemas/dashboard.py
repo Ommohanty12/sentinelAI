@@ -13,6 +13,7 @@ class OverviewKPIs(BaseModel):
     repositories_connected: int
     total_repositories: int
     avg_scan_latency_ms: float | None = None
+    total_tokens_saved: int = 0
     gemini_configured: bool
     github_connected: bool
 
@@ -66,6 +67,8 @@ class RecentActivityItem(BaseModel):
     pr_number: int | None = None
     scan_status: str
     total_findings: int
+    tokens_saved: int = 0
+    processing_duration_ms: int | None = None
     highest_severity: str | None = None
     review_url: str | None = None
     created_at: datetime

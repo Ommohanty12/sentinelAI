@@ -7,7 +7,7 @@ from app.core.security import AuthenticatedUser
 from app.db.client import get_supabase_client
 from app.db.profiles_repo import ProfilesRepository
 from app.schemas.common import ApiResponse
-from app.schemas.user import DeleteAccountRequest, UpdateProfileRequest, UserProfileOut
+from app.schemas.user import DeleteAccountRequest, ReviewMode, UpdateProfileRequest, UserProfileOut
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -28,6 +28,7 @@ async def get_my_profile(
             avatar_url=profile.get("avatar_url"),
             role=profile["role"],
             onboarding_completed=bool(profile.get("onboarding_completed", False)),
+            review_mode=ReviewMode(str(profile.get("review_mode") or ReviewMode.BALANCED)),
             created_at=profile["created_at"],
         ),
     )
@@ -44,6 +45,7 @@ async def update_my_profile(
         full_name=payload.full_name,
         avatar_url=payload.avatar_url,
         onboarding_completed=payload.onboarding_completed,
+        review_mode=payload.review_mode.value if payload.review_mode is not None else None,
     )
     return ApiResponse(
         success=True,
@@ -55,6 +57,7 @@ async def update_my_profile(
             avatar_url=profile.get("avatar_url"),
             role=profile["role"],
             onboarding_completed=bool(profile.get("onboarding_completed", False)),
+            review_mode=ReviewMode(str(profile.get("review_mode") or ReviewMode.BALANCED)),
             created_at=profile["created_at"],
         ),
     )

@@ -61,6 +61,7 @@ class ScansRepository:
         summary: str,
         findings_with_fp: list[dict[str, Any]],
         processing_duration_ms: int,
+        tokens_saved: int = 0,
         review_posted: bool = False,
         review_url: str | None = None,
     ) -> dict[str, Any]:
@@ -95,6 +96,7 @@ class ScansRepository:
             "total_findings": len(findings),
             "highest_severity": highest_severity(findings),
             "processing_duration_ms": max(0, processing_duration_ms),
+            "tokens_saved": max(0, tokens_saved),
             "review_posted": review_posted,
             "review_url": review_url,
             "completed_at": datetime.now(UTC).isoformat(),

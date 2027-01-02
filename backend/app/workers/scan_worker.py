@@ -27,7 +27,10 @@ from app.services.audit_service import AuditService
 from app.services.diff_processor import process_pr_files
 from app.services.github_auth import GitHubAuthService
 from app.services.github_client import GitHubClient, GitHubRateLimitError
-from app.services.markdown_formatter import format_pr_review_markdown
+from app.services.markdown_formatter import (
+    build_inline_review_comments,
+    format_pr_review_markdown,
+)
 from app.services.webhook_service import compute_retry_delay_seconds, is_retryable_error
 
 logger = logging.getLogger(__name__)
@@ -107,11 +110,22 @@ class DurableScanWorker:
             repo_full_name = github_repo.get_repository_full_name_for_worker(repo_id, user_id)
             inst_token = await gh_auth.get_installation_token(github_installation_id)
 
+            pr_title: str | None = None
             live_sha = await gh_client.get_pull_request_head_sha(
                 token=inst_token,
                 repo_full_name=repo_full_name,
                 pr_number=pr_number,
             )
+            if GitHubClient.get_pull_request_head_sha is type(gh_client).get_pull_request_head_sha:
+                try:
+                    meta = await gh_client.get_pull_request_metadata(
+                        token=inst_token,
+                        repo_full_name=repo_full_name,
+                        pr_number=pr_number,
+                    )
+                    pr_title = meta.get("title") or None
+                except Exception:
+                    pr_title = None
             if live_sha != head_sha:
                 scans_repo.complete_scan(
                     scan_id,
@@ -167,9 +181,16 @@ class DurableScanWorker:
                 )
                 return
 
-            key_row = keys_repo.get_by_user(user_id, provider="gemini")
+            get_active_fn = getattr(keys_repo, "get_active_for_user", None)
+            key_row = (
+                get_active_fn(user_id)
+                if callable(get_active_fn)
+                else keys_repo.get_by_user(user_id, provider="gemini")
+            )
             if key_row is None or key_row.get("key_status") != "active":
                 raise AIKeyNotConfiguredError()
+
+            active_provider = str(key_row.get("provider") or "gemini")
 
             try:
                 profile = profiles_repo.get_by_id(user_id)
@@ -177,10 +198,25 @@ class DurableScanWorker:
             except Exception:
                 review_mode = "balanced"
 
+            file_contents: dict[str, str] = {}
+            if len(bundle.included_files) > 0:
+                for path in bundle.included_files[:8]:
+                    try:
+                        content = await gh_client.get_file_content(
+                            token=inst_token,
+                            repo_full_name=repo_full_name,
+                            file_path=path,
+                            ref=head_sha,
+                        )
+                        if content:
+                            file_contents[path] = content
+                    except Exception:
+                        break
+
             plaintext_key = crypto.decrypt_api_key(
                 str(key_row["encrypted_api_key"]),
                 user_id=user_id,
-                provider="gemini",
+                provider=active_provider,
             )
             try:
                 response, findings_with_fp = await analyzer.analyze_github_pr(
@@ -194,6 +230,8 @@ class DurableScanWorker:
                     is_partial=bundle.is_partial,
                     tokens_saved=bundle.tokens_saved,
                     review_mode=review_mode,
+                    provider=active_provider,
+                    file_contents=file_contents,
                 )
             finally:
                 # Keep decrypted user API key strictly ephemeral in memory
@@ -214,22 +252,50 @@ class DurableScanWorker:
 
             review_posted = False
             review_url: str | None = None
+            comment_ids_by_loc: dict[tuple[str, int], int] = {}
             final_status = response.scan_status
             if latest_sha == head_sha and not already_posted:
-                markdown = format_pr_review_markdown(response, head_sha=head_sha)
-                review_url = await gh_client.post_comment_review(
-                    token=inst_token,
-                    repo_full_name=repo_full_name,
-                    pr_number=pr_number,
-                    commit_id=head_sha,
-                    body=markdown,
+                inline_comments, unplaced = build_inline_review_comments(
+                    response.findings,
+                    bundle.valid_lines_by_file,
                 )
+                markdown = format_pr_review_markdown(
+                    response,
+                    head_sha=head_sha,
+                    inline_count=len(inline_comments),
+                    unplaced_findings=unplaced,
+                )
+                post_kwargs: dict[str, Any] = {
+                    "token": inst_token,
+                    "repo_full_name": repo_full_name,
+                    "pr_number": pr_number,
+                    "commit_id": head_sha,
+                    "body": markdown,
+                }
+                if inline_comments:
+                    post_kwargs["comments"] = inline_comments
+                review_url = await gh_client.post_comment_review(**post_kwargs)
                 review_posted = True
+                if inline_comments:
+                    try:
+                        comment_ids_by_loc = await gh_client.list_review_comments_for_commit(
+                            token=inst_token,
+                            repo_full_name=repo_full_name,
+                            pr_number=pr_number,
+                            commit_id=head_sha,
+                        )
+                    except Exception:
+                        comment_ids_by_loc = {}
                 audit.log(
                     user_id=user_id,
                     event_type=AuditEventType.GITHUB_REVIEW_POSTED,
                     description=f"Posted security review on {repo_full_name} PR #{pr_number}",
-                    metadata={"scan_id": str(scan_id), "pr_number": pr_number},
+                    metadata={
+                        "scan_id": str(scan_id),
+                        "pr_number": pr_number,
+                        "provider": response.provider,
+                        "inline_comments": len(inline_comments),
+                    },
                 )
             elif latest_sha != head_sha:
                 final_status = "partial"
@@ -243,8 +309,13 @@ class DurableScanWorker:
                 findings_with_fp=findings_with_fp,
                 processing_duration_ms=duration_ms,
                 tokens_saved=response.tokens_saved,
+                tokens_used=response.tokens_used,
+                provider=response.provider,
+                model_used=response.model_used,
+                pr_title=pr_title,
                 review_posted=review_posted,
                 review_url=review_url,
+                comment_ids_by_loc=comment_ids_by_loc,
             )
             jobs_repo.complete_job(job_id)
             if webhook_event_id:
@@ -265,7 +336,12 @@ class DurableScanWorker:
         except (AIKeyNotConfiguredError, AIProviderError, GitHubIntegrationError) as exc:
             duration_ms = int((time.monotonic() - started) * 1000)
             if exc.error_code == "AI_KEY_INVALID":
-                keys_repo.update_status(user_id, key_status="invalid")
+                failed_provider = (
+                    str(key_row.get("provider") or "gemini")
+                    if "key_row" in locals() and isinstance(key_row, dict)
+                    else "gemini"
+                )
+                keys_repo.update_status(user_id, key_status="invalid", provider=failed_provider)
 
             if is_retryable_error(exc.error_code) and attempts < max_attempts:
                 if isinstance(exc, GitHubRateLimitError):

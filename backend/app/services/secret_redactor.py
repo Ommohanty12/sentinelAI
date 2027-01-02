@@ -45,6 +45,11 @@ def redact_scan_response(
     input_secrets = extract_input_secrets(raw_input)
     redacted_findings: list[SecurityFinding] = []
     for finding in response.findings:
+        redacted_fix = (
+            redact_with_input_secrets(finding.suggested_fix_code, input_secrets)
+            if finding.suggested_fix_code
+            else None
+        )
         redacted_findings.append(
             finding.model_copy(
                 update={
@@ -53,6 +58,7 @@ def redact_scan_response(
                     "recommendation": redact_with_input_secrets(
                         finding.recommendation, input_secrets
                     ),
+                    "suggested_fix_code": redacted_fix,
                 }
             )
         )

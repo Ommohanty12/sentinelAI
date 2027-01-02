@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
 from app.api.deps import get_current_user
 from app.core.crypto import KeyringCryptoService
@@ -38,17 +38,18 @@ async def verify_gemini_key(
 ) -> ApiResponse[VerifyKeyResponse]:
     await enforce_shared_rate_limit(
         bucket_key=f"ai_verify:{current_user.id}",
-        limit=5,
+        limit=15,
         window_seconds=60,
     )
     service = _build_ai_key_service()
     result = await service.verify_key(
         user_id=current_user.id,
         plaintext_key=payload.api_key.get_secret_value(),
+        provider=payload.provider,
     )
     return ApiResponse(
         success=True,
-        message="Gemini API key verified successfully",
+        message="AI provider API key verified successfully",
         data=result,
     )
 
@@ -60,17 +61,18 @@ async def configure_gemini_key(
 ) -> ApiResponse[AIStatusResponse]:
     await enforce_shared_rate_limit(
         bucket_key=f"ai_configure:{current_user.id}",
-        limit=5,
+        limit=15,
         window_seconds=60,
     )
     service = _build_ai_key_service()
     result = await service.configure_key(
         user_id=current_user.id,
         plaintext_key=payload.api_key.get_secret_value(),
+        provider=payload.provider,
     )
     return ApiResponse(
         success=True,
-        message="Gemini API key configured securely",
+        message="AI provider API key configured securely",
         data=result,
     )
 
@@ -78,9 +80,10 @@ async def configure_gemini_key(
 @router.get("/status", response_model=ApiResponse[AIStatusResponse])
 async def get_gemini_status(
     current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    provider: Annotated[str | None, Query()] = None,
 ) -> ApiResponse[AIStatusResponse]:
     service = _build_ai_key_service()
-    result = service.get_status(user_id=current_user.id)
+    result = service.get_status(user_id=current_user.id, provider=provider)
     return ApiResponse(
         success=True,
         message="AI configuration status retrieved",
@@ -91,11 +94,12 @@ async def get_gemini_status(
 @router.delete("/configure", response_model=ApiResponse[dict[str, bool]])
 async def delete_gemini_key(
     current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    provider: Annotated[str | None, Query()] = "gemini",
 ) -> ApiResponse[dict[str, bool]]:
     service = _build_ai_key_service()
-    service.delete_key(user_id=current_user.id)
+    service.delete_key(user_id=current_user.id, provider=provider)
     return ApiResponse(
         success=True,
-        message="Gemini API key deleted",
+        message="AI provider API key deleted",
         data={"configured": False},
     )

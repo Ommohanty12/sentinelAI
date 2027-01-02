@@ -33,11 +33,12 @@ class Settings(BaseSettings):
     ALLOWED_JWT_ALGORITHMS: list[str] = Field(default_factory=lambda: ["ES256"])
     SUPABASE_JWT_SECRET: SecretStr | None = None
 
-    # AES-256-GCM encryption for BYOK Gemini API keys
+    # AES-256-GCM / Fernet encryption for BYOK AI provider API keys
     ENCRYPTION_SECRET: SecretStr | None = None
+    BYOK_ENCRYPTION_KEY: SecretStr | None = None
     GEMINI_ENCRYPTION_KEYS: dict[str, str] = Field(default_factory=dict)
     GEMINI_ACTIVE_KEY_ID: str = Field(default="k1", min_length=1)
-    GEMINI_MODEL: str = "gemini-2.5-flash"
+    GEMINI_MODEL: str = "auto"
 
     # GitHub App & OAuth (populated before Phase 5)
     GITHUB_APP_ID: str | None = None
@@ -127,9 +128,12 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_cross_fields(self) -> "Settings":
-        if self.ENCRYPTION_SECRET is None and not self.GEMINI_ENCRYPTION_KEYS:
+        has_byok = self.BYOK_ENCRYPTION_KEY is not None and bool(
+            self.BYOK_ENCRYPTION_KEY.get_secret_value().strip()
+        )
+        if self.ENCRYPTION_SECRET is None and not has_byok and not self.GEMINI_ENCRYPTION_KEYS:
             raise ValueError(
-                "ENCRYPTION_SECRET (64-char hex string) or "
+                "ENCRYPTION_SECRET (64-char hex string), BYOK_ENCRYPTION_KEY, or "
                 "GEMINI_ENCRYPTION_KEYS must be configured"
             )
         if (
@@ -149,13 +153,38 @@ class Settings(BaseSettings):
 
     @property
     def resolved_encryption_keys(self) -> dict[str, str]:
-        """Return configured keyring, deriving the active key from ENCRYPTION_SECRET when used."""
+        """Return configured keyring from ENCRYPTION_SECRET / BYOK_ENCRYPTION_KEY."""
         keys = dict(self.GEMINI_ENCRYPTION_KEYS)
         if self.ENCRYPTION_SECRET is not None:
             raw_bytes = parse_encryption_secret(self.ENCRYPTION_SECRET.get_secret_value())
             encoded = base64.urlsafe_b64encode(raw_bytes).rstrip(b"=").decode("ascii")
             keys.setdefault(self.GEMINI_ACTIVE_KEY_ID, encoded)
+        if self.BYOK_ENCRYPTION_KEY is not None:
+            raw_byok = self.BYOK_ENCRYPTION_KEY.get_secret_value().strip()
+            if raw_byok:
+                raw_bytes = self._decode_byok_key_bytes(raw_byok)
+                encoded = base64.urlsafe_b64encode(raw_bytes).rstrip(b"=").decode("ascii")
+                keys.setdefault(self.GEMINI_ACTIVE_KEY_ID, encoded)
         return keys
+
+    @staticmethod
+    def _decode_byok_key_bytes(raw_secret: str) -> bytes:
+        if len(raw_secret) == 64:
+            try:
+                return parse_encryption_secret(raw_secret)
+            except EncryptionConfigError:
+                pass
+        padded = raw_secret + "=" * (-len(raw_secret) % 4)
+        try:
+            decoded = base64.urlsafe_b64decode(padded.encode("ascii"))
+            if len(decoded) == 32:
+                return decoded
+        except Exception:
+            # Fall back to SHA-256 key derivation for non-base64 secrets
+            decoded = b""
+        import hashlib
+
+        return hashlib.sha256(raw_secret.encode("utf-8")).digest()
 
     @property
     def cors_origins(self) -> list[str]:

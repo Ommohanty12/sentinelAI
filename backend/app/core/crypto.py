@@ -3,6 +3,7 @@ import os
 from uuid import UUID
 
 from cryptography.exceptions import InvalidTag
+from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from app.core.config import Settings, get_settings
@@ -115,7 +116,21 @@ class KeyringCryptoService:
         user_id: UUID,
         provider: str = "gemini",
     ) -> str:
-        """Decrypt envelope verifying version, key_id, GCM tag, and user_id:provider AAD."""
+        """Decrypt envelope verifying version, key_id, GCM/Fernet tag, and user_id:provider AAD."""
+        if envelope.startswith("fernet:"):
+            parts = envelope.split(":", 2)
+            if len(parts) != 3:
+                raise CryptoError("Malformed encrypted Fernet credential envelope")
+            _, key_id, token = parts
+            raw_key = self._keyring.get(key_id)
+            if raw_key is None:
+                raise CryptoError(f"Decryption key '{key_id}' is not present in keyring")
+            try:
+                fernet_key = base64.urlsafe_b64encode(raw_key)
+                return Fernet(fernet_key).decrypt(token.encode("ascii")).decode("utf-8")
+            except (InvalidToken, ValueError) as exc:
+                raise CryptoError("Credential integrity verification failed") from exc
+
         if envelope.startswith(f"{GCM_HEX_PREFIX}:"):
             aad = self._build_aad(user_id, provider)
             secret_hex = self._encryption_secret_hex or self._keyring[self._active_key_id].hex()

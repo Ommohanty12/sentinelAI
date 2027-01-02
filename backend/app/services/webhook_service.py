@@ -7,6 +7,7 @@ from uuid import UUID
 from app.core.config import Settings, get_settings
 from app.core.exceptions import AuthenticationError
 from app.db.github_repo import GitHubRepositoryStore
+from app.db.scans_repo import ScansRepository
 from app.db.webhook_events_repo import WebhookEventsRepository
 from app.schemas.github import WebhookAck
 
@@ -44,10 +45,12 @@ class WebhookService:
         *,
         webhook_repo: WebhookEventsRepository,
         github_repo: GitHubRepositoryStore,
+        scans_repo: ScansRepository | None = None,
         settings: Settings | None = None,
     ) -> None:
         self._webhook_repo = webhook_repo
         self._github_repo = github_repo
+        self._scans_repo = scans_repo
         self._settings = settings or get_settings()
 
     def handle_github_webhook(
@@ -79,6 +82,10 @@ class WebhookService:
         if event_type == "installation_repositories":
             self._handle_installation_repos_event(payload)
             return 200, WebhookAck(status="repositories_updated", delivery_id=delivery_id)
+
+        if event_type == "pull_request_review_comment":
+            self._handle_review_comment_feedback(payload)
+            return 200, WebhookAck(status="feedback_recorded", delivery_id=delivery_id)
 
         if event_type != "pull_request":
             return 200, WebhookAck(status="ignored", delivery_id=delivery_id)
@@ -141,6 +148,27 @@ class WebhookService:
         if isinstance(removed, list) and removed:
             repo_ids = [int(r["id"]) for r in removed if isinstance(r, dict) and "id" in r]
             self._github_repo.remove_repositories_by_github_ids(int(inst_id), repo_ids)
+
+    def _handle_review_comment_feedback(self, payload: dict[str, Any]) -> None:
+        if self._scans_repo is None:
+            return
+        action = str(payload.get("action", ""))
+        comment = payload.get("comment") or {}
+        if not isinstance(comment, dict):
+            return
+        comment_id = comment.get("id")
+        if not isinstance(comment_id, int):
+            return
+        body_lower = str(comment.get("body") or "").lower()
+        is_dismissal = action == "deleted" or (
+            action in ("created", "edited")
+            and any(kw in body_lower for kw in ("false positive", "wontfix", "dismiss", "ignore"))
+        )
+        if is_dismissal:
+            try:
+                self._scans_repo.mark_finding_dismissed_by_comment_id(comment_id)
+            except Exception as exc:
+                logger.warning("Failed to record comment dismissal feedback: %s", exc)
 
 
 def compute_retry_delay_seconds(attempts: int) -> int:

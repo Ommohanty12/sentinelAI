@@ -8,6 +8,14 @@ export type SupportedLanguage = "python" | "javascript" | "typescript" | "java" 
 
 export type ReviewMode = "balanced" | "strict_security" | "performance" | "clean_code";
 
+export type AIProviderName =
+  | "gemini"
+  | "anthropic"
+  | "groq"
+  | "openai"
+  | "mistral"
+  | "openrouter";
+
 export interface ApiResponse<T> {
   success: boolean;
   message: string;
@@ -40,16 +48,31 @@ export interface UserProfile {
 
 export interface VerifyKeyResponse {
   valid: boolean;
+  provider: AIProviderName;
+  model: string;
+  latency_ms: number;
+}
+
+export interface ConfiguredProviderOut {
+  provider: AIProviderName;
+  display_name: string;
+  key_status: "active" | "invalid" | "revoked" | "not_configured";
+  key_hint: string | null;
+  is_active: boolean;
+  last_verified_at: string | null;
   model: string;
 }
 
 export interface AIStatusResponse {
   configured: boolean;
-  provider: "gemini";
+  provider: AIProviderName;
+  active_provider: AIProviderName | null;
+  configured_providers: ConfiguredProviderOut[];
   key_status: "active" | "invalid" | "revoked" | "not_configured";
   key_hint: string | null;
   last_verified_at: string | null;
   model: string;
+  latency_ms: number | null;
 }
 
 export interface SecurityFinding {
@@ -63,8 +86,12 @@ export interface SecurityFinding {
   description: string;
   evidence: string;
   recommendation: string;
+  suggested_fix_code: string | null;
   confidence: number;
   fingerprint: string;
+  github_comment_id: number | null;
+  dismissed: boolean;
+  dismissed_at: string | null;
   created_at: string;
 }
 
@@ -75,8 +102,11 @@ export interface ScanResult {
   scan_type: ScanType;
   language: string | null;
   pr_number: number | null;
+  pr_title: string | null;
   head_sha: string | null;
   scan_status: ScanStatus;
+  provider: string;
+  model_used: string | null;
   summary: string | null;
   error_code: string | null;
   error_message: string | null;
@@ -84,6 +114,7 @@ export interface ScanResult {
   highest_severity: SeverityLevel | null;
   processing_duration_ms: number | null;
   tokens_saved: number;
+  tokens_used: number;
   review_posted: boolean;
   review_url: string | null;
   created_at: string;
@@ -123,8 +154,22 @@ export interface OverviewKPIs {
   total_repositories: number;
   avg_scan_latency_ms: number | null;
   total_tokens_saved: number;
+  total_tokens_used: number;
+  dismissed_findings: number;
+  precision_rate: number | null;
+  active_provider: string | null;
   gemini_configured: boolean;
+  ai_configured: boolean;
   github_connected: boolean;
+}
+
+export interface ProviderPerformanceItem {
+  provider: string;
+  total_reviews: number;
+  avg_latency_ms: number | null;
+  total_tokens_used: number;
+  total_findings: number;
+  dismissed_findings: number;
 }
 
 export interface AnalyticsResponse {
@@ -146,6 +191,7 @@ export interface AnalyticsResponse {
     critical_count: number;
   }[];
   category_distribution: { category: string; count: number }[];
+  provider_performance: ProviderPerformanceItem[];
 }
 
 export interface RecentActivityItem {
@@ -154,11 +200,16 @@ export interface RecentActivityItem {
   repository_name: string | null;
   language: string | null;
   pr_number: number | null;
+  pr_title: string | null;
   scan_status: ScanStatus;
+  provider: string;
+  model_used: string | null;
   total_findings: number;
   tokens_saved: number;
+  tokens_used: number;
   processing_duration_ms: number | null;
   highest_severity: SeverityLevel | null;
+  finding_categories: string[];
   review_url: string | null;
   created_at: string;
 }

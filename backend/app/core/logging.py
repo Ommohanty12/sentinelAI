@@ -13,6 +13,10 @@ job_id_ctx: ContextVar[str | None] = ContextVar("job_id", default=None)
 
 SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"AIza[0-9A-Za-z_-]{20,}"), "AIza****[REDACTED]"),
+    (re.compile(r"sk-ant-[0-9A-Za-z_-]{12,}"), "sk-ant-****[REDACTED]"),
+    (re.compile(r"sk-or-[0-9A-Za-z_-]{12,}"), "sk-or-****[REDACTED]"),
+    (re.compile(r"gsk_[0-9A-Za-z_-]{12,}"), "gsk_****[REDACTED]"),
+    (re.compile(r"sk-[0-9A-Za-z_-]{16,}"), "sk-****[REDACTED]"),
     (re.compile(r"sk_(?:live|test)_[0-9A-Za-z]{12,}"), "sk_****[REDACTED]"),
     (re.compile(r"gh[pousr]_[0-9A-Za-z]{16,}"), "gh*_****[REDACTED]"),
     (re.compile(r"AKIA[0-9A-Z]{16}"), "AKIA****[REDACTED]"),

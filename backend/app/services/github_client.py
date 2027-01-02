@@ -1,12 +1,17 @@
 import asyncio
+import base64
+import logging
 import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
 from app.core.exceptions import GitHubIntegrationError
 from app.services.markdown_formatter import build_review_marker
+
+logger = logging.getLogger(__name__)
 
 _LINK_NEXT_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
 
@@ -118,6 +123,22 @@ class GitHubClient:
             pages += 1
         return repos
 
+    async def get_pull_request_metadata(
+        self,
+        *,
+        token: str,
+        repo_full_name: str,
+        pr_number: int,
+    ) -> dict[str, str]:
+        url = f"https://api.github.com/repos/{repo_full_name}/pulls/{pr_number}"
+        res = await self._request("GET", url, token=token)
+        payload = res.json()
+        head = payload.get("head", {})
+        return {
+            "head_sha": str(head["sha"]),
+            "title": str(payload.get("title") or ""),
+        }
+
     async def get_pull_request_head_sha(
         self,
         *,
@@ -125,10 +146,37 @@ class GitHubClient:
         repo_full_name: str,
         pr_number: int,
     ) -> str:
-        url = f"https://api.github.com/repos/{repo_full_name}/pulls/{pr_number}"
-        res = await self._request("GET", url, token=token)
-        head = res.json().get("head", {})
-        return str(head["sha"])
+        meta = await self.get_pull_request_metadata(
+            token=token,
+            repo_full_name=repo_full_name,
+            pr_number=pr_number,
+        )
+        return meta["head_sha"]
+
+    async def get_file_content(
+        self,
+        *,
+        token: str,
+        repo_full_name: str,
+        file_path: str,
+        ref: str,
+        max_bytes: int = 120_000,
+    ) -> str | None:
+        """Fetch raw source file content at a commit SHA for enclosing AST context."""
+        encoded_path = quote(file_path.lstrip("/"), safe="/")
+        url = f"https://api.github.com/repos/{repo_full_name}/contents/{encoded_path}?ref={ref}"
+        try:
+            res = await self._request("GET", url, token=token)
+            data = res.json()
+            if not isinstance(data, dict) or data.get("encoding") != "base64":
+                return None
+            size = int(data.get("size") or 0)
+            if size > max_bytes:
+                return None
+            raw_b64 = str(data.get("content") or "")
+            return base64.b64decode(raw_b64).decode("utf-8", errors="replace")
+        except Exception:
+            return None
 
     async def list_pull_request_files(
         self,
@@ -178,18 +226,66 @@ class GitHubClient:
         pr_number: int,
         commit_id: str,
         body: str,
+        comments: list[dict[str, Any]] | None = None,
     ) -> str | None:
-        """Post a non-blocking COMMENT review (never APPROVE or REQUEST_CHANGES)."""
+        """Post a non-blocking COMMENT review with optional inline diff comments & suggestions."""
         url = f"https://api.github.com/repos/{repo_full_name}/pulls/{pr_number}/reviews"
-        res = await self._request(
-            "POST",
-            url,
-            token=token,
-            json_body={
-                "commit_id": commit_id,
-                "body": body,
-                "event": "COMMENT",
-            },
-        )
+        payload: dict[str, Any] = {
+            "commit_id": commit_id,
+            "body": body,
+            "event": "COMMENT",
+        }
+        if comments:
+            payload["comments"] = comments
+
+        try:
+            res = await self._request("POST", url, token=token, json_body=payload)
+        except GitHubIntegrationError:
+            if not comments:
+                raise
+            # Fall back to summary-only COMMENT review if any inline hunk line was rejected
+            logger.warning(
+                "GitHub rejected inline comments on %s PR #%d; falling back to summary review",
+                repo_full_name,
+                pr_number,
+            )
+            res = await self._request(
+                "POST",
+                url,
+                token=token,
+                json_body={"commit_id": commit_id, "body": body, "event": "COMMENT"},
+            )
         html_url = res.json().get("html_url")
         return str(html_url) if html_url else None
+
+    async def list_review_comments_for_commit(
+        self,
+        *,
+        token: str,
+        repo_full_name: str,
+        pr_number: int,
+        commit_id: str,
+    ) -> dict[tuple[str, int], int]:
+        """Return mapping of (file_path, line) -> GitHub review comment ID for feedback tracking."""
+        url = (
+            f"https://api.github.com/repos/{repo_full_name}/pulls/{pr_number}/comments?per_page=100"
+        )
+        try:
+            res = await self._request("GET", url, token=token)
+            items = res.json()
+        except Exception:
+            return {}
+        if not isinstance(items, list):
+            return {}
+        mapping: dict[tuple[str, int], int] = {}
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("commit_id") or "") != commit_id:
+                continue
+            path = str(item.get("path") or "").strip()
+            line = item.get("line") or item.get("original_line")
+            cid = item.get("id")
+            if path and isinstance(line, int) and isinstance(cid, int):
+                mapping[(path, line)] = cid
+        return mapping

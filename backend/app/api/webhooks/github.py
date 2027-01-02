@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 from app.core.rate_limit import enforce_shared_rate_limit
 from app.db.client import get_supabase_client
 from app.db.github_repo import GitHubRepositoryStore
+from app.db.scans_repo import ScansRepository
 from app.db.webhook_events_repo import WebhookEventsRepository
 from app.schemas.github import WebhookAck
 from app.services.webhook_service import WebhookService
@@ -40,6 +41,7 @@ async def receive_github_webhook(
     service = WebhookService(
         webhook_repo=WebhookEventsRepository(db),
         github_repo=GitHubRepositoryStore(db),
+        scans_repo=ScansRepository(db),
     )
     status_code, ack = service.handle_github_webhook(
         raw_body=raw_body,

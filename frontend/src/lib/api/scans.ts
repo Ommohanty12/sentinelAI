@@ -33,3 +33,19 @@ export async function getScanDetail(scanId: string): Promise<ScanResult> {
   if (!res.data) throw new Error("Empty scan detail response");
   return res.data;
 }
+
+export async function dismissFinding(
+  scanId: string,
+  findingId: string,
+  dismissed = true,
+): Promise<{ dismissed: boolean }> {
+  const res = await apiRequest<{ dismissed: boolean }>(
+    `/api/v1/scans/${scanId}/findings/${findingId}/dismiss`,
+    {
+      method: "POST",
+      body: JSON.stringify({ dismissed }),
+    },
+  );
+  if (!res.data) throw new Error("Empty finding dismiss response");
+  return res.data;
+}

@@ -7,6 +7,7 @@ def test_unauthenticated_protected_endpoints_return_standard_error_envelope(
     protected_gets = [
         "/api/v1/users/me",
         "/api/v1/ai/status",
+        "/api/settings/provider",
         "/api/v1/github/repositories",
         "/api/v1/dashboard/overview",
         "/api/v1/scans",

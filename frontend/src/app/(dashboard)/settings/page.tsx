@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { GeminiKeyForm } from "@/components/ai-config/gemini-key-form";
+import { ProviderKeyForm } from "@/components/ai-config/provider-key-form";
 import { deleteMyAccount, exportMyData, getMyProfile, updateMyProfile } from "@/lib/api/users";
 import { createClient } from "@/lib/supabase/client";
 import type { UserProfile } from "@/types/api";
@@ -124,7 +124,7 @@ export default function SettingsPage() {
       </section>
 
       <section>
-        <GeminiKeyForm />
+        <ProviderKeyForm />
       </section>
 
       <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-border bg-card p-6 shadow-card">

@@ -93,6 +93,7 @@ function ScansListInner() {
               <tr>
                 <th className="py-2.5 pr-4">Repository</th>
                 <th className="py-2.5 pr-4">Pull Request</th>
+                <th className="py-2.5 pr-4">Provider</th>
                 <th className="py-2.5 pr-4">Date</th>
                 <th className="py-2.5 pr-4">Status</th>
                 <th className="py-2.5 pr-4">Findings</th>
@@ -108,7 +109,17 @@ function ScansListInner() {
                     {scan.repository_name ?? "—"}
                   </td>
                   <td className="py-3 pr-4 font-mono text-muted-foreground">
-                    {scan.pr_number ? `PR #${scan.pr_number}` : "—"}
+                    <div>{scan.pr_number ? `PR #${scan.pr_number}` : "—"}</div>
+                    {scan.pr_title && (
+                      <p className="max-w-[200px] truncate font-sans text-[11px] text-slate-400">
+                        {scan.pr_title}
+                      </p>
+                    )}
+                  </td>
+                  <td className="py-3 pr-4">
+                    <span className="rounded-full border border-white/15 bg-white/[0.05] px-2.5 py-0.5 text-[11px] text-slate-200">
+                      {scan.provider || "gemini"}
+                    </span>
                   </td>
                   <td className="py-3 pr-4 text-muted-foreground">
                     {new Date(scan.created_at).toLocaleString()}

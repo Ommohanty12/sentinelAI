@@ -169,6 +169,37 @@ export default function AnalyticsPage() {
           )}
         </div>
       </div>
+
+      <div className="rounded-2xl border border-border bg-card p-5 shadow-card">
+        <h2 className="text-sm font-semibold text-white">6. Provider Performance Comparison</h2>
+        <div className="mt-4 h-64">
+          {(data?.provider_performance.length ?? 0) === 0 ? (
+            <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+              No provider latency telemetry recorded yet.
+            </div>
+          ) : (
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={data?.provider_performance ?? []}>
+                <XAxis dataKey="provider" stroke="#64748B" fontSize={11} />
+                <YAxis stroke="#64748B" fontSize={11} />
+                <Tooltip contentStyle={TOOLTIP_STYLE} />
+                <Bar
+                  dataKey="avg_latency_ms"
+                  name="Avg Latency (ms)"
+                  fill="#60A5FA"
+                  radius={[4, 4, 0, 0]}
+                />
+                <Bar
+                  dataKey="total_reviews"
+                  name="Total Reviews"
+                  fill="#34D399"
+                  radius={[4, 4, 0, 0]}
+                />
+              </BarChart>
+            </ResponsiveContainer>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

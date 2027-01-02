@@ -20,6 +20,9 @@ _SEVERITY_RANK: dict[str, int] = {
     SeverityLevel.INFO.value: 1,
 }
 
+_EXTENDED_SCAN_COLUMNS = ("provider", "model_used", "pr_title", "tokens_used")
+_EXTENDED_FINDING_COLUMNS = ("suggested_fix_code", "github_comment_id", "dismissed", "dismissed_at")
+
 
 def highest_severity(findings: list[SecurityFinding]) -> str | None:
     if not findings:
@@ -38,8 +41,9 @@ class ScansRepository:
         user_id: UUID,
         *,
         language: str,
+        provider: str = "gemini",
     ) -> dict[str, Any]:
-        payload = {
+        payload: dict[str, Any] = {
             "user_id": str(user_id),
             "repository_id": None,
             "scan_type": "sandbox",
@@ -47,11 +51,18 @@ class ScansRepository:
             "pr_number": None,
             "head_sha": None,
             "scan_status": "processing",
+            "provider": provider,
         }
         try:
             res = self._db.table("scan_results").insert(payload).execute()
         except Exception as exc:
-            raise_for_db_error(exc, "scans.create_sandbox_scan")
+            if not is_missing_column_error(exc, "provider"):
+                raise_for_db_error(exc, "scans.create_sandbox_scan")
+            legacy = {k: v for k, v in payload.items() if k != "provider"}
+            try:
+                res = self._db.table("scan_results").insert(legacy).execute()
+            except Exception as fallback_exc:
+                raise_for_db_error(fallback_exc, "scans.create_sandbox_scan")
         rows = extract_rows(res)
         return rows[0]
 
@@ -65,41 +76,67 @@ class ScansRepository:
         findings_with_fp: list[dict[str, Any]],
         processing_duration_ms: int,
         tokens_saved: int = 0,
+        tokens_used: int = 0,
+        provider: str = "gemini",
+        model_used: str | None = None,
+        pr_title: str | None = None,
         review_posted: bool = False,
         review_url: str | None = None,
+        comment_ids_by_loc: dict[tuple[str, int], int] | None = None,
     ) -> dict[str, Any]:
         findings: list[SecurityFinding] = [item["finding"] for item in findings_with_fp]
+        cid_map = comment_ids_by_loc or {}
         if findings_with_fp:
-            finding_rows = [
-                {
+            finding_rows = []
+            for item in findings_with_fp:
+                f: SecurityFinding = item["finding"]
+                gh_cid = (
+                    cid_map.get((f.file_path, f.line_start)) if f.line_start is not None else None
+                )
+                row_data: dict[str, Any] = {
                     "scan_id": str(scan_id),
                     "user_id": str(user_id),
-                    "category": item["finding"].category,
-                    "severity": item["finding"].severity.value,
-                    "title": item["finding"].title,
-                    "file_path": item["finding"].file_path,
-                    "line_start": item["finding"].line_start,
-                    "line_end": item["finding"].line_end,
-                    "description": item["finding"].description,
-                    "evidence": item["finding"].evidence,
-                    "recommendation": item["finding"].recommendation,
-                    "confidence": item["finding"].confidence,
+                    "category": f.category,
+                    "severity": f.severity.value,
+                    "title": f.title,
+                    "file_path": f.file_path,
+                    "line_start": f.line_start,
+                    "line_end": f.line_end,
+                    "description": f.description,
+                    "evidence": f.evidence,
+                    "recommendation": f.recommendation,
+                    "suggested_fix_code": f.suggested_fix_code,
+                    "github_comment_id": gh_cid,
+                    "confidence": f.confidence,
                     "fingerprint": item["fingerprint"],
                 }
-                for item in findings_with_fp
-            ]
+                finding_rows.append(row_data)
+
             try:
                 self._db.table("security_findings").insert(finding_rows).execute()
             except Exception as exc:
-                raise_for_db_error(exc, "scans.insert_findings")
+                if not any(is_missing_column_error(exc, c) for c in _EXTENDED_FINDING_COLUMNS):
+                    raise_for_db_error(exc, "scans.insert_findings")
+                legacy_rows = [
+                    {k: v for k, v in r.items() if k not in _EXTENDED_FINDING_COLUMNS}
+                    for r in finding_rows
+                ]
+                try:
+                    self._db.table("security_findings").insert(legacy_rows).execute()
+                except Exception as fallback_exc:
+                    raise_for_db_error(fallback_exc, "scans.insert_findings")
 
-        updates = {
+        updates: dict[str, Any] = {
             "scan_status": scan_status,
             "summary": summary,
             "total_findings": len(findings),
             "highest_severity": highest_severity(findings),
             "processing_duration_ms": max(0, processing_duration_ms),
             "tokens_saved": max(0, tokens_saved),
+            "tokens_used": max(0, tokens_used),
+            "provider": provider,
+            "model_used": model_used,
+            "pr_title": pr_title,
             "review_posted": review_posted,
             "review_url": review_url,
             "completed_at": datetime.now(UTC).isoformat(),
@@ -113,13 +150,15 @@ class ScansRepository:
                 .execute()
             )
         except Exception as exc:
-            if not is_missing_column_error(exc, "tokens_saved"):
-                raise_for_db_error(exc, "scans.complete_scan")
-            logger.warning(
-                "scan_results.tokens_saved column missing; "
-                "apply 0007_review_profiles_and_metrics.sql"
+            missing_ext = any(
+                is_missing_column_error(exc, col)
+                for col in (*_EXTENDED_SCAN_COLUMNS, "tokens_saved")
             )
-            legacy_updates = {k: v for k, v in updates.items() if k != "tokens_saved"}
+            if not missing_ext:
+                raise_for_db_error(exc, "scans.complete_scan")
+            logger.warning("scan_results extended column missing; falling back to legacy update")
+            drop_cols = {"tokens_saved", *_EXTENDED_SCAN_COLUMNS}
+            legacy_updates = {k: v for k, v in updates.items() if k not in drop_cols}
             try:
                 res = (
                     self._db.table("scan_results")
@@ -160,6 +199,53 @@ class ScansRepository:
             )
         except Exception as exc:
             raise_for_db_error(exc, "scans.fail_scan")
+
+    def dismiss_finding(
+        self,
+        *,
+        scan_id: UUID,
+        finding_id: UUID,
+        user_id: UUID,
+        dismissed: bool = True,
+    ) -> dict[str, Any]:
+        updates: dict[str, Any] = {
+            "dismissed": dismissed,
+            "dismissed_at": datetime.now(UTC).isoformat() if dismissed else None,
+        }
+        try:
+            res = (
+                self._db.table("security_findings")
+                .update(updates)
+                .eq("id", str(finding_id))
+                .eq("scan_id", str(scan_id))
+                .eq("user_id", str(user_id))
+                .execute()
+            )
+        except Exception as exc:
+            raise_for_db_error(exc, "scans.dismiss_finding")
+        rows = extract_rows(res)
+        if not rows:
+            raise ResourceNotFoundError("Finding not found")
+        return rows[0]
+
+    def mark_finding_dismissed_by_comment_id(self, github_comment_id: int) -> bool:
+        try:
+            res = (
+                self._db.table("security_findings")
+                .update(
+                    {
+                        "dismissed": True,
+                        "dismissed_at": datetime.now(UTC).isoformat(),
+                    }
+                )
+                .eq("github_comment_id", github_comment_id)
+                .execute()
+            )
+        except Exception as exc:
+            if is_missing_column_error(exc, "github_comment_id"):
+                return False
+            raise_for_db_error(exc, "scans.mark_finding_dismissed_by_comment_id")
+        return len(extract_rows(res)) > 0
 
     def get_scan_with_findings(
         self,

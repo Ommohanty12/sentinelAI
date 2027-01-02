@@ -7,10 +7,13 @@ from pydantic import BaseModel
 
 from app.api.deps import get_current_user
 from app.core.security import AuthenticatedUser
+from app.db.audit_repo import AuditRepository
 from app.db.client import get_supabase_client
 from app.db.scans_repo import ScansRepository
+from app.schemas.audit import AuditEventType
 from app.schemas.common import ApiResponse, PaginationMeta
 from app.schemas.scan import ScanResultOut, ScanStatus, ScanType, SeverityLevel
+from app.services.audit_service import AuditService
 
 router = APIRouter(prefix="/scans", tags=["scans"])
 
@@ -18,6 +21,10 @@ router = APIRouter(prefix="/scans", tags=["scans"])
 class ScanListResponse(BaseModel):
     items: list[ScanResultOut]
     pagination: PaginationMeta
+
+
+class DismissFindingRequest(BaseModel):
+    dismissed: bool = True
 
 
 @router.get("", response_model=ApiResponse[ScanListResponse])
@@ -72,4 +79,39 @@ async def get_scan_detail(
         success=True,
         message="Scan details retrieved",
         data=ScanResultOut(**row),
+    )
+
+
+@router.post(
+    "/{scan_id}/findings/{finding_id}/dismiss",
+    response_model=ApiResponse[dict[str, bool]],
+)
+async def dismiss_scan_finding(
+    scan_id: UUID,
+    finding_id: UUID,
+    payload: DismissFindingRequest,
+    current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+) -> ApiResponse[dict[str, bool]]:
+    db = get_supabase_client()
+    repo = ScansRepository(db)
+    repo.dismiss_finding(
+        scan_id=scan_id,
+        finding_id=finding_id,
+        user_id=current_user.id,
+        dismissed=payload.dismissed,
+    )
+    AuditService(AuditRepository(db)).log(
+        user_id=current_user.id,
+        event_type=AuditEventType.FINDING_DISMISSED,
+        description="Updated finding dismissal status",
+        metadata={
+            "scan_id": str(scan_id),
+            "finding_id": str(finding_id),
+            "dismissed": payload.dismissed,
+        },
+    )
+    return ApiResponse(
+        success=True,
+        message="Finding status updated",
+        data={"dismissed": payload.dismissed},
     )

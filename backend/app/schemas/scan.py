@@ -58,6 +58,8 @@ ALLOWED_CATEGORIES: tuple[str, ...] = (
     "Unsafe File Upload",
     "Cryptographic Misconfiguration",
     "Security-Relevant Logic Errors",
+    "Logic Bug",
+    "Edge Case",
     "Other",
 )
 
@@ -72,6 +74,7 @@ class SecurityFinding(BaseModel):
     description: str = Field(..., min_length=10, max_length=2000)
     evidence: str = Field(..., min_length=1, max_length=1000)
     recommendation: str = Field(..., min_length=10, max_length=2000)
+    suggested_fix_code: str | None = Field(default=None, max_length=4000)
     confidence: float = Field(..., ge=0.0, le=1.0)
 
     @model_validator(mode="after")
@@ -83,12 +86,34 @@ class SecurityFinding(BaseModel):
         return self
 
 
+class LLMReviewFinding(BaseModel):
+    """Structured stage-1 finding schema enforced on multi-provider LLM JSON output."""
+
+    file_path: str = Field(..., min_length=1, max_length=500)
+    line_number: int | None = Field(default=None, ge=1)
+    severity: SeverityLevel
+    category: str = Field(..., min_length=2, max_length=100)
+    issue_summary: str = Field(..., min_length=5, max_length=2000)
+    suggested_fix_code: str | None = Field(default=None, max_length=4000)
+    confidence_score: float = Field(..., ge=0.0, le=1.0)
+    evidence: str | None = Field(default=None, max_length=1000)
+    title: str | None = Field(default=None, max_length=160)
+
+
+class LLMReviewResponse(BaseModel):
+    summary: str = Field(..., min_length=5, max_length=2000)
+    findings: list[LLMReviewFinding] = Field(default_factory=list)
+
+
 class SecurityScanResponse(BaseModel):
     summary: str = Field(..., min_length=5, max_length=2000)
     findings: list[SecurityFinding] = Field(default_factory=list)
     total_findings: int = Field(..., ge=0)
     scan_status: Literal["completed", "partial"] = "completed"
     tokens_saved: int = Field(default=0, ge=0)
+    provider: str = "gemini"
+    model_used: str | None = None
+    tokens_used: int = Field(default=0, ge=0)
 
     @model_validator(mode="after")
     def reconcile_counts(self) -> "SecurityScanResponse":
@@ -104,6 +129,9 @@ class SandboxScanRequest(BaseModel):
 class PersistedFindingOut(SecurityFinding):
     id: UUID
     fingerprint: str
+    github_comment_id: int | None = None
+    dismissed: bool = False
+    dismissed_at: datetime | None = None
     created_at: datetime
 
 
@@ -114,8 +142,11 @@ class ScanResultOut(BaseModel):
     scan_type: ScanType
     language: str | None = None
     pr_number: int | None = None
+    pr_title: str | None = None
     head_sha: str | None = None
     scan_status: ScanStatus
+    provider: str = "gemini"
+    model_used: str | None = None
     summary: str | None = None
     error_code: str | None = None
     error_message: str | None = None
@@ -123,6 +154,7 @@ class ScanResultOut(BaseModel):
     highest_severity: SeverityLevel | None = None
     processing_duration_ms: int | None = None
     tokens_saved: int = 0
+    tokens_used: int = 0
     review_posted: bool = False
     review_url: str | None = None
     created_at: datetime

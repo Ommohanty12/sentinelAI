@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { CheckCircle2, GitPullRequest, KeyRound, Sparkles } from "lucide-react";
-import { GeminiKeyForm } from "@/components/ai-config/gemini-key-form";
+import { ProviderKeyForm } from "@/components/ai-config/provider-key-form";
 import { updateMyProfile } from "@/lib/api/users";
 
 export default function OnboardingPage() {
@@ -66,10 +66,10 @@ export default function OnboardingPage() {
                 <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-white/[0.05] text-white">
                   <KeyRound className="h-4 w-4" />
                 </span>
-                <h2 className="mt-3.5 text-sm font-semibold text-white">Connect Gemini API Key</h2>
+                <h2 className="mt-3.5 text-sm font-semibold text-white">Connect AI Provider Key</h2>
                 <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-                  Use your free or paid Google Gemini key. It stays encrypted and private to your
-                  account.
+                  Use your own Gemini, Claude, Groq, OpenAI, Mistral, or OpenRouter key. Encrypted at
+                  rest and private to your account.
                 </p>
               </div>
               <div className="rounded-2xl border border-border bg-surface p-5">
@@ -97,7 +97,7 @@ export default function OnboardingPage() {
 
         {step === 2 && (
           <section className="space-y-6">
-            <GeminiKeyForm onConfigured={(s) => setGeminiConfigured(s.configured)} />
+            <ProviderKeyForm onConfigured={(s) => setGeminiConfigured(s.configured)} />
             <div className="flex items-center justify-between">
               <button
                 type="button"
